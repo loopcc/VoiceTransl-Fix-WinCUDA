@@ -9,11 +9,11 @@ on:
       version:
         description: 'Package version (for example: v1.31)'
         required: true
-        default: 'v1.31'
+        default: 'v1.32-beta'
 
 env:
   LLAMA_CPP_VERSION: b10430
-  CRISPASR_VERSION: v0.8.28
+  CRISPASR_VERSION: v0.8.60
   FFMPEG_VERSION: 9.0.1
   FFMPEG_SHA256: fec81ae03971d9dd4be3ebe02e263bd2ec1d789483f931bdba5f5715e65da2e9
 

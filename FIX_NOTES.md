@@ -3,6 +3,9 @@
 > 本仓库是 [shinnpuru/VoiceTransl](https://github.com/shinnpuru/VoiceTransl) 的**修改分支**。
 > **只提供 Windows CUDA 版**，**不附带任何模型权重**（下载地址见下方[模型](#模型下载与保存路径)）。
 > 原项目为 GPL-3.0，本分支作为派生作品遵循同一许可证。
+>
+> **工作目录**：`E:\workspace\VoiceTransl\vt-final`。同级的 `..\README.md` 记着整个工作目录的
+> 布局、构建命令、测试的已知环境性失败和一堆踩过的坑，动手前先看那份。
 
 ---
 
@@ -22,8 +25,10 @@
 | --- | --- | --- | --- |
 | 1 | Sakura Qwen3 输出空译文 | 约 13% 句子变成 `(Failed)原文` | ✅ 已修 |
 | 2 | 听写被切成 3 字碎片 | 字幕变成「先輩気 / 持ちい / い」，翻译全乱、速度极慢、CrispASR 反复报行数不一致 | ✅ 已修 |
-| 3 | VAD 模型缺失 | 每次运行都联网下载 `firered-vad.gguf`，失败时 CrispASR 直接退出（code 1） | ✅ 已内置 |
+| 3 | VAD 模型缺失 | 每次运行都联网下载 `firered-vad.gguf`，失败时 CrispASR 直接退出（code 1） | ✅ 已内置 + 自动下载 |
 | 4 | 原始字幕无法选择不留存 | 听写出的日文 `.srt` 一直堆在视频旁边 | ✅ 新增开关 |
+| 5 | 一个字节打死整批 | 报 `'gb18030' codec can't decode byte 0x80`，43 个文件中止在第 38 个 | ✅ 已修 |
+| 6 | 看不到任何进度 | 只有一行行日志，不知道哪个文件跑到哪一步 | ✅ 新增进度面板 |
 
 > 第 2 项是「升级后才出现」的坑：`听写句子长度` 滑条在 v1.30 从不传给 CrispASR，历史保存值等于摆设；
 > v1.31 起才真正生效，于是旧配置里的 `3` 被换算成 `--max-len 9`（3 个日文字），把字幕剁成碎片。
@@ -243,6 +248,318 @@ self.asr_length_slider.setValue(saved_max_chars)
 发行包已内置 `crispasr/cache/firered-vad.gguf`（2.3 MB，来自
 [cstr/firered-vad-GGUF](https://huggingface.co/cstr/firered-vad-GGUF)），开箱即用，不再联网。
 
+同时补回上游的「缺失即自动下载」行为，但换了顺序和通道：
+
+| 顺序 | 源 | 连接方式 |
+| --- | --- | --- |
+| 1 | `hf-mirror.com/cstr/firered-vad-GGUF` | 直连（挂系统代理时国内镜像反而握手超时） |
+| 2 | 同上 | 走系统代理 |
+| 3 | `huggingface.co/...` | 走系统代理 |
+| 4 | 同上 | 直连 |
+
+- 先写 `.part` 再原子替换，中途失败不会留下半个 gguf 骗过后续检查
+- 只有 crispasr 本体存在时才触发下载（否则 `_build_crispasr_command` 会给出更准确的报错）
+- 4 个通道全失败时抛出带手动地址的错误，而不是让 CrispASR 静默 `exit(1)`
+- 可用环境变量 `VOICETRANSL_VAD_URL` 覆盖首选地址（内网自建镜像）
+- 「模型设置 → 语音模型 → 测试听写」也会先补模型，不再单独踩坑
+
+实测（本机挂 v2rayN，系统代理可用但会劫持 HF 直连）：
+
+```
+[INFO] 正在从 hf-mirror.com（直连） 下载 VAD 权重（第 1/4 个源）…
+[INFO] VAD 权重已就绪：...\crispasr\cache\firered-vad.gguf     # 2357952 bytes
+```
+
+### 1.5 一个字节打死整批：`gb18030` 报错是假象
+
+#### 现象
+
+跑到第 38 个文件时整批中止：
+
+```
+[crispasr] [00:17:07.810 --> 00:17:15.890]  びちゃびちゃビュービュー
+[ERROR] 'gb18030' codec can't decode byte 0x80 in position 44: illegal multibyte sequence
+```
+
+听写明明是成功的（`transcribed 1478.9s audio in 56.78s`），日志里 207 条字幕都打出来了。
+
+#### 根因
+
+两个独立问题叠在一起：
+
+1. **CrispASR 偶尔会在字符中间停下**，把 `ー`（`E3 83 BC`）只写出前两个字节 `E3 83`。
+   生成的 `xxx.16k.srt` 因此不是合法 UTF-8——但文件其余部分完好，只坏了这一处。
+2. **`input_utils.read_subtitle_text()` 的回退链是致命的**：
+
+   ```python
+   try:
+       return data.decode('utf-8-sig')
+   except UnicodeDecodeError:
+       return data.decode('gb18030')      # ← 在这里炸
+   ```
+
+   日文字幕里满地都是 `…`（U+2026 = `E2 80 A6`），而 `0x80` 不是合法的 GB18030 尾字节。
+   所以**只要文件有任何一处 UTF-8 瑕疵，回退必然在第一条字幕的省略号处失败**，
+   报错位置永远是 `position 44`，跟真正的坏点（偏移 14833）毫无关系。
+
+   这条异常一路抛到 `error_handler`，直接终止整个批处理。
+
+同一个坑还有第二处：`_decode_subprocess_line()` 用 `utf-8 → gbk → latin-1` 试探，
+而 **latin-1 永远不会失败**，于是被管道切断的那一行整行变成 `ã?ã?«ã?ã?` 乱码写进日志。
+
+#### 关键结论：重跑没用
+
+用同一份 `.16k.wav` 加完全相同的参数重跑 CrispASR，输出 **21473 字节，与第一次逐字节相同**，
+截断位置也相同。也就是说这个文件在旧流程下 **100% 会失败**，不是偶发。
+
+#### 改动
+
+`input_utils.py` 重写解码层，任何分支都只返回文本、不抛异常：
+
+```
+utf-16 BOM → utf-8-sig → utf-8（按行裁掉行尾残缺字节）→ gb18030 → gbk → cp932 → big5 → utf-8/replace
+```
+
+- `_repair_utf8_line()`：只有错误位置落在**行尾 4 字节内**才裁，正文中间的损坏不动，交给后面编码试探
+- `looks_double_encoded()`：靠 C1 控制符（`\x80-\x9f`）识别 `ã?ã?«` 这类二次编码并还原，
+  正常日文/中文不会被误判（有回归测试卡住）
+- `decode_stream_line()` 换成同一套逻辑，日志里不再出现 `ã?ã?«`
+- `rewrite_as_utf8()`：听写产出复制到视频旁边后**就地修成合法 UTF-8**，留下的文件本身也是干净的
+- 修过的地方会在日志里留一行 `[WARNING] ... 的 UTF-8 字节被截断，已自动修复`
+
+#### 验证
+
+用出问题的那个文件（`KAVR-483.PART3_8K.16k.srt`，21473 字节）跑新解码：
+
+```
+原坏文件 -> utf-8 修复行数 1
+块数 207
+第142块: なにきひゅるるれるれりゅるるぅ!びちゃびちゃビュービュー
+含替换符 0
+```
+
+207 条字幕一条不少，只掉了那半个字符。
+
+### 1.6 新增：任务进度面板（全确定进度，无跑马灯）
+
+常驻在「实时输出信息」上方，切换标签页不消失；**没有任何任务时整块自动隐藏**，不占地方。
+列表按任务数伸缩，最多显示 6 行，超出滚动。
+
+```
+总进度 2/6  [====================--------------------------]  43%
+        KAVR-483.PART1_8K.mp4  已完成   [======================]  100%  2分14秒
+        KAVR-483.PART2_8K.mp4  失败     [===========-----------]   41%    38秒
+当前任务：KAVR-483.PART3_8K.mp4  语音识别 [========--------------]   27%
+        KAVR-484.PART1_8K.mp4  翻译中   [==================----]   78%
+        KAVR-484.PART2_8K.mp4  排队中   [===============-------]   50%
+        KIWVR-538-1.mp4        等待     [                      ]    0%
+```
+
+- 顶部**只有一条全局进度**；正在跑的那条任务在文件名前用<span style="color:red">「当前任务：」红字</span>标出
+  （列宽固定占位，不会因为有没有标记而让各行错位）
+- 每条任务结束（已完成/失败/已取消/已跳过）后在右侧显示**本条用时**
+- 「当前任务：」标记不能用 `setVisible` 切换：父窗口未显示时 `isVisible()` 恒为 False，
+  判断会失效（第一版就这么翻车的，4 行同时亮红）。现在改成常驻固定宽度、只切文本。
+
+**每一段进度都来自真实信号，不做假动画：**
+
+| 状态 | 颜色 | 进度来源 |
+| --- | --- | --- |
+| 等待 | 灰 `#8C9099` | 0%，还没轮到 |
+| 准备中 | 蓝 `#2E9BFF` | 0~1%，读文件/已有 SRT |
+| 提取音频 | 蓝 `#2E9BFF` | 1~5% |
+| 语音识别 | 紫 `#7C4DFF` | **5~50%，来自 CrispASR 的 `--print-progress`** |
+| 排队中 | 石板 `#6B7A8F` | 50%，已提交、等翻译线程空位 |
+| 启动翻译 | 深橙 `#D9822B` | 50~51%，translate 子进程启动中 |
+| 翻译中 | 橙 `#FF9F0A` | **51~95%，来自 `VOICETRANSL_PROGRESS` 的真实句数** |
+| 生成字幕 | 青 `#00B8A9` | 95~100% |
+| 已完成 | 绿 `#22C55E` | 100% |
+| 失败 | 红 `#EF4444` | **冻结在失败那一刻的百分比** |
+| 已取消 | 灰 `#A8A8A8` | **冻结在点取消那一刻的百分比** |
+| 已跳过 | 浅灰 `#9AA0A6` | 100% |
+
+**语音识别的真实进度**：给 CrispASR 命令补上 `--print-progress`（`_build_crispasr_command()`
+里按需追加，参数模板里写了就不重复加），它按 VAD 切片输出
+
+```
+crispasr: progress =  42% (10/24 slices)
+```
+
+`_stream_proc_to_queue()` 的 `on_line` 回调解析后**把这一行吃掉**，不再刷进日志框。
+
+**取消不再留着跑马灯**：`request_stop()` 发 `{'ev':'cancelled'}`，`MainWindow.cancel_task()` 里
+**同时直接调用一次 `progress_board.apply()`**——因为进度事件原来和日志挤在同一个 10000 条上限的队列里，
+`stop()` 末尾的 `drain_all()` 会把整个队列清空，取消事件就这么被吞掉了，界面停在「翻译中」一动不动。
+现在两条路都走：取消瞬间由 GUI 线程直接刷（不依赖队列），工作线程发的那条也保留。
+
+同一处还有第二个坑：日志队列满了会丢**最旧**的消息，ASR 每片一行日志很容易把队列顶满，
+取消事件刚入队就被挤掉。所以进度事件改成走 `UIMessageQueue._progress_queue`（无上限、独立），
+`drain_all()` 只清日志队列，`drain_progress()` 单独取进度。回归测试：
+`test_progress_events_survive_drain_all`。
+
+取消时的数字也修正了：「已完成」只算真正做完的（已完成/已跳过），取消的任务按它冻结的百分比计入进度条，
+所以点取消后条形图停在原处（例：3 个任务都在 40% 被取消 → 总进度停 40%，标签 0/3），
+不会再跳到 100% 假装跑完了。
+
+其他细节：
+
+- 阶段区间集中在 `TASK_STAGE_RANGES`，`_stage_percent(stage, fraction)` 负责换算，保证同任务内单调不回退；
+  有测试卡住区间不重叠、不留空
+- **全局进度**把进行中任务按自身百分比折算进去，所以是连续推进而不是一格一格跳
+- 事件走 `UIMessageQueue.put_progress()`，**不写日志文件**，不会把 `log.log` 刷爆
+- 出错时 `error_handler` 会把当前那条任务标红
+
+**标题栏跟面板同一句话**：`TaskProgressBoard.title_text()` 生成
+`正在翻译 SAVR-316-1.mp4（总进度 0/4）`，通过 `titleChanged` 信号送给 `MainWindow._refresh_window_title()`；
+其中「总进度」用的就是面板上那个常量（`progress_global_label`），所以两边数字必然一致。
+批次取消后标题显示「任务已取消（总进度 4/4）」，不会误报「任务已全部结束」。
+没有任务时面板隐藏，标题退回裸 `VoiceTransl`；批次运行期间的普通状态消息不再抢标题
+（`status` 信号先问面板要不要接管）。
+
+### 1.8 点 × 收回托盘（原来直接退出）
+
+#### 现象
+
+「以前点 X 是最小化，现在直接退出了。」
+
+#### 结论：不是设置问题，代码里本来就没有这个分支
+
+`closeEvent()` 只做了三件事：存配置、停定时器清子进程、`event.accept()`——无条件退出。
+上游 11/26 的版本逐字节比对过，**完全一致**，所以也不是本分支删掉的。
+（容易记混的是标题栏的「最小化」按钮：那个确实会收进托盘，走的是 `changeEvent`。）
+
+#### 改动
+
+补回「点 × 收进托盘」，并且做成**可关的开关**：
+
+- 位置：**工作台 → 输入输出**，和「完成后自动关机」同一行
+- 默认：**勾选**（`close_to_tray: true`）
+- 勾选时点 ×：`save_config()` 落盘 → `hide()` → 托盘气泡提示「程序仍在后台运行」→ `event.ignore()`，
+  定时器与正在跑的任务都不受影响
+- 真退出走托盘右键菜单「退出」→ `quit_from_tray()` 置 `_force_quit` 再 `close()`，
+  复用原来的 `_exit_application()`（停定时器、`shutdown_children()`、关本地模型）
+- 系统没有托盘（`QSystemTrayIcon.isSystemTrayAvailable()` 为假，`tray_icon` 是 None）时**一律真退出**，
+  避免出现"窗口没了但进程还在、又无法唤回"的死局
+
+#### 验证
+
+```
+托盘可用: True
+开关默认: True
+勾选时 close() 后 visible=False, _force_quit=False, 定时器仍在=True    ← 只是藏起来
+取消勾选后 close() 后 visible=False, 定时器仍在=False                 ← 走了真退出
+```
+
+### 1.9 按显存自动推荐并下载本地模型
+
+首次启动（或模型缺失）时按**整卡显存**决定用哪套本地模型，用户点「是」就自动下载并写好配置。
+
+#### 模型目录与国内下载源
+
+| key | 文件 | 体积 | 整卡门槛 | 源仓库（hf-mirror 优先，官方 HF 兜底） |
+| --- | --- | --- | --- | --- |
+| `sakura-q6k` | sakura-14b-qwen3-v1.5-q6k.gguf | 12.1 GB | ≥ 16 GB | `SakuraLLM/Sakura-14B-Qwen3-v1.5-GGUF` |
+| `sakura-iq4xs` | sakura-14b-qwen3-v1.5-iq4xs.gguf | 8.2 GB | ≥ 11 GB | 同上 |
+| `asr-q8` | qwen3-asr-1.7b-ja-anime-q8_0.gguf | 2.5 GB | ≥ 13 GB | `cstr/qwen3-asr-1.7b-ja-anime-GGUF` |
+| `asr-q4` | qwen3-asr-1.7b-ja-anime-q4_k.gguf | 1.5 GB | — | 同上 |
+| `aligner-f16` | qwen3-forced-aligner-0.6b-f16.gguf | 1.8 GB | ≥ 13 GB | `cstr/qwen3-forced-aligner-0.6b-GGUF` |
+| `aligner-q4` | qwen3-forced-aligner-0.6b-q4_k.gguf | 0.5 GB | — | 同上 |
+| `vad` | firered-vad.gguf | 2.3 MB | — | `cstr/firered-vad-GGUF` |
+
+全部链接用 `curl -r 0-0` 实测 206，`X-Linked-Size` 与本地文件逐字节一致。
+
+#### 推荐规则（`recommend_local_models`）
+
+```
+整卡 ≥ 16 GB  → 翻译 sakura-q6k（实测占 15.0 GB）
+整卡 ≥ 11 GB  → 翻译 sakura-iq4xs（实测占 10.3 GB）
+都不满足      → 返回 None，提示用户自备文件（不再盲目下载 12 GB）
+整卡 ≥ 13 GB  → 听写 asr-q8 + 对齐 aligner-f16
+否则          → asr-q4 + aligner-q4（长音频对齐峰值 12.4 GB，小卡必须降）
+```
+
+#### 交互
+
+- 启动 1.2 秒后 `_check_local_models()`：**只在本地翻译模式下**才检查，在线模式不打扰
+- 模型齐备且当前选中项真实存在 → **静默返回**，绝不覆盖用户手选的模型
+- 缺文件 → 弹框列出「· 模型名　体积」，给出总下载量，默认「是」
+- 确认后 `QProgressDialog` 显示总进度（跨文件，按已下字节折算），下载线程 `_LocalModelSetupThread`
+- 完成后刷新三个下拉框、切到 local 模式并选中 Sakura、`save_config()`
+- 显存装不下 → 一次性提示「请自备这些文件」并列出应放路径
+
+#### 踩到的坑
+
+- **截断校验**：`_download_to()` 只判断「>128 KB」，12 GB 的模型下到一半被打断也会被当成完整文件。
+  `download_catalog_model()` 下载后按 `bytes` 校验，偏差 >1% 直接删掉重试下一个源。
+- 自动配置会覆盖用户选择，所以加了 `_current_selection_usable()`：三个下拉框指向的文件都真实存在才不动手。
+
+### 1.7 速度：串行模式下每个文件都重载一次 12 GB 大模型
+
+#### 现象
+
+`max_concurrent = 0`（工具提示原文推荐本地模型用 0）时，每个文件翻译前后各一次：
+
+```
+[INFO] 正在启动共享本地模型，端口 8989...
+[INFO] 共享本地模型已就绪，端口 8989
+...翻译...
+[INFO] 正在停止共享本地模型...
+```
+
+#### 根因
+
+`ConcurrentTranslationPool.submit()` 的串行分支里，翻译完就调用 `_stop_shared_local_model()`，
+下一个文件进来又 `_start_local_model()`。Sakura 14B q6k 是 **12.1 GB**，每加载一次都要
+从磁盘读一遍再塞进显存，纯等待。
+
+#### 改动
+
+串行分支不再逐文件停止模型，整批共用一份，批次结束由 `stop()` 统一关闭（它本来就会调用
+`_stop_shared_local_model()`）。并发模式本来就在 `start()` 里只加载一次，未受影响。
+
+#### 效果
+
+43 个文件按每个省一次模型加载算，省下 10 分钟以上。**精度完全不变**：模型、量化、采样参数、
+请求内容一个字都没动，只是改加载时机。
+
+> 想再快就工作台把「翻译线程数」设成 **1**：那样走并发分支，听写与翻译能流水线重叠
+> （`_serial_mode` 只在 `<= 0` 时为真）。工具提示文案已同步改掉，不再推荐 0。
+
+#### 模型常驻的代价：显存（16 GB 卡实测）
+
+常驻和「听写时模型在不在 GPU 上」是同一个问题的两面。实测（RTX 4080 SUPER 16 GB）：
+
+| 组合 | 显存占用 | 听写速度 |
+| --- | --- | --- |
+| 只有 CrispASR | 约 5 GB | **48.5x 实时**（2115.7s 音频 / 43.6s） |
+| Sakura q6k 常驻 + CrispASR 挤进来 | 15.5 GB，只剩约 490 MiB | **32.0x 实时**（2716.9s 音频 / 84.8s） |
+
+Sakura 14B q6k 一套（权重 11.29 GB + KV 约 2.7 GB + 计算缓冲，`n_slots=4 / n_ctx_slot=18688`）
+就要 **15.0 GB**，16 GB 卡上根本容不下 ASR 再进来，只能靠 VMM 往共享内存溢出——能跑，但白掉 34% 速度,
+比省下的模型加载时间还贵。
+
+所以加了**显存自适应**：`_release_translation_model_for_asr()` 在 CrispASR 启动前查一次
+`nvidia-smi`，不够就让 `_stop_shared_local_model()` 先腾地方（下个文件翻译时会自动重新加载）。
+
+**门槛不能按权重大小估**。第二轮观测（3421.8s 的单个文件）拍到的真实曲线是：
+
+```
+听写刚开始（q8 权重加载完）   3.7 GB
+对齐器工作阶段               12.4 GB   ← 峰值，远超「权重 2.3 + 对齐 1.7」
+翻译（Sakura q6k）           15.1 GB
+```
+
+对齐缓冲随**词量**线性增长，跟模型体积没多大关系，按 5.4 GB 估会让 20/24 GB 的卡误判为「放得下」然后 OOM。
+最终门槛取实测口径：
+
+```python
+COEXIST_NEED_MB = 14000          # 对齐阶段实测峰值 12.4 GB + 余量
+if total < 24000: need = total   # 16/20 GB 一律分时驻留
+if free >= need: 保持常驻
+```
+
+结果：16/20 GB 自动退回「分时驻留」，24 GB 以上且余量 14 GB 才保持整批常驻。
+
 ### 1.4 新增：翻译完成后不保存原始字幕文件
 
 听写会把日文 `.srt` 写在视频旁边，翻译完其实没用，但会越堆越多。现在给了一个开关：
@@ -260,11 +577,120 @@ self.asr_length_slider.setValue(saved_max_chars)
 | 取消勾选 | 保留 | 保留 |
 | 勾选，但 SRT 是用户提供的 | 保留 | 保留 |
 
+### 1.10 支持 Haas-ja-v1.0 日文专用识别模型（CrispASR 升到 0.8.60）
+
+#### 现象
+
+用户把 `haas-ja-v1.0-f16.gguf`（1.23 GB，third-intelligence/Haas-ja-v1.0 的 f16 GGUF）放进
+`_internal\crispasr\` 后，旧安装版无法使用：后端下拉框里没有 `haas`，选 `qwen3-1.7b` 会直接崩。
+
+#### 根因
+
+1. 随包发布的 CrispASR 是 **v0.8.28**（2026-08-10），Haas-ja 集成提交
+   （`feat(haas): integrate Haas-ja-v1.0 with KDA predictor into parakeet runtime (#561)`）
+   2026-10-30 才合入，官方文档写明 `Haas support shipped in v0.8.50`，旧二进制完全不认这个 arch。
+2. Haas 走的是 **parakeet 运行时**（FastConformer encoder + Kimi Delta Attention predictor + TDT
+   joint），`crispasr.exe --list-backends-json` 不会单列 `haas`（0.8.60 仍然只广告
+   `parakeet`/`qwen3-1.7b` 等），但命令行接受 `--backend haas`（官方别名，也接受 `haas-ja`/`haas-asr`），
+   不写后端时也能从 GGUF `general.architecture=haas` 自动识别（日志打印 auto-detected 'parakeet'）。
+3. 模型与后端错配时 CrispASR **不会温和报错**：`--backend qwen3-1.7b -m haas-ja-v1.0-f16.gguf`
+   报一串 `required tensor ... not found in GGUF` 后 `exit 139`（访问冲突）。
+
+#### 证据
+
+- `crispasr.exe --version`：`0.8.28 / git 99e990ae / 2026-08-10` → 升级后 `0.8.60 / git fdbbb53c / 2026-12-15`
+- 上游 GitHub API：v0.8.60 是当前最新 release（2026-12-15 发布），最早含 haas 的标签是 v0.8.50+；
+  相关修复 `#605`（长音频 30s 切块 + 字节回退丢罕见汉字）在 v0.8.55
+- 0.8.60 实测 `assets/offline_model_test/ja.mp3`（6.8 s）：
+  - `--backend haas -m haas-ja-v1.0-f16.gguf` → `transcribed 6.8s audio in 0.18s (37.4x realtime)`，
+    SRT 为「これは音声認識モデルが正しく動作するか確認するためのテスト音声です」
+  - 带 `--vad --vad-model firered --aligner-model ... --force-aligner --split-on-punct` 的完整项目模板
+    同样 exit 0，输出带标点
+  - `--backend parakeet` 也可用（日志显示实际就是 parakeet 运行时）
+  - `--backend qwen3-1.7b` + haas 模型 → exit 139
+
+#### 改动
+
+- **运行时**：用 v0.8.60 的 Windows CUDA 包替换 `_internal\crispasr\` 下的
+  `crispasr.exe / crispasr.dll / whisper.dll / crispasr-quantize.exe / ggml*.dll`；
+  `cublas64_12.dll / cublasLt64_12.dll / cudart64_12.dll` 经 zip CRC32 比对与 0.8.60 逐字节相同，保留原文件。
+  旧 0.8.28 二进制备份在 `archive\crispasr-0.8.28-install-backup\`
+- **模型目录**：`MODEL_CATALOG` 新增 `asr-haas-f16`（file `haas-ja-v1.0-f16.gguf`，repo
+  `cstr/Haas-ja-v1.0-GGUF`，bytes 1232807488），`MODEL_LABELS` 同步加中文名
+- **后端自动匹配**：新增 `_recommended_backend_for_model()`（haas→`haas`、qwen3-asr→`qwen3-1.7b`、
+  whisper/parakeet/canary/cohere/granite/voxtral…），GUI 模型下拉框切换时
+  `_on_asr_model_changed()` 自动把「识别后端」切到匹配项；`load_config()` 末尾再同步一次，
+  纠正历史上保存的错配组合；`_apply_model_plan()` 不再写死 `qwen3-1.7b`
+- **后端列表**：`_list_crispasr_backends()` 在二进制 JSON 列表外补 `haas`（fallback 也加），
+  否则界面上根本没机会选它的官方别名
+- **命令构造**：`_build_crispasr_command()` 在调用方没传 backend 时按模型文件名推断，不再默认 qwen3
+- **测试**：`tests/test_crispasr_workflow.py` 新增 `test_haas_model_maps_to_haas_backend`、
+  `test_haas_model_command_uses_haas_backend`
+
+#### 验证
+
+- 单元测试两条新增用例通过；`LocalModelPlanTests` 目录完整性检查通过
+- 0.8.60 二进制单跑 haas 模型 + 项目完整参数模板通过（见上证据）
+- 重新用 `app.spec` 打包（`dist_haas`）并 robocopy 覆盖安装版（保留 gguf/gui_settings/config.yaml/project），
+  安装版内 `_list_crispasr_backends()` 含 `haas`、`_list_crispasr_models()` 列出
+  `haas-ja-v1.0-f16.gguf`；用 `_build_crispasr_command()` 生成的完整命令在安装版运行时上实测
+  exit 0、输出带标点日文字幕；PyInstaller 归档内 `app` 已含 `haas-ja-v1.0-f16.gguf` /
+  `_recommended_backend_for_model` / `_on_asr_model_changed`
+
+### 1.11 总进度条后显示批次用时
+
+- **需求**：总进度条后面显示「已用时：X」，任务全部完成时改为「总用时：X」
+- **实现**：`TaskProgressBoard` 在 `global_percent_label` 后加 `elapsed_label`（最小宽 118 px，灰字），
+  用 1000 ms `QTimer` 调 `_refresh_elapsed()`；`reset(total)` 记录 `_batch_started`（取自 `time()`），
+  `_refresh_global()` 末尾同步刷新。判定完成用 `_completed_count() >= total` 且无 `cancelled`；
+  有取消则停表冻结为「已用时」。`start_task()` 在未收到 batch 时兜底启动计时
+- **i18n**：`progress_elapsed` / `progress_total_elapsed` 三语齐全（英文 Elapsed / Total time，日文 経過時間 / 合計時間）
+- **验证**：offscreen Qt 模拟 2 个任务、时间前进 65 秒：运行中「已用时：1分05秒」，
+  全部 done 后「总用时：1分05秒」且定时器已停；取消批次停表；新增三语 key 单元测试通过
+- **右侧对齐（补）**：原先全局行右侧是 48+8+118、任务行是 42+8+76，且列表右边多 10px，
+  两条进度条右端差 36px（实测 706 vs 742）。统一为 `PROGRESS_PERCENT_WIDTH=68`（100% 实测宽 68）、
+  `PROGRESS_TIME_WIDTH=192`（「已用时：12小时34分」实测 187），两侧外边距 2px、列表右边距归零；
+  超过 6 行出现 14px 滚动条时 `_sync_global_margins()` 让全局行同步让出滚动条宽度。
+  offscreen 实测右端：2 行/6 行全局与任务均为 610px，8 行均为 596px，百分比与用时列右端也逐像素对齐
+- **压缩时长统计留白（补 2）**：192px 的用时列右对齐时，短文本左侧空出 90px，进度条显得短。
+  改为右侧统计统一 9pt：百分比列 56px 居中（100%=52px），用时列 146px 左对齐
+  （「已用时：12小时34分」=143px）紧贴百分比；全局行与任务行仍共用同一列宽与 `_sync_global_margins()`。
+  900px 面板实测：总进度条宽 440→496px，小进度条 150→194px；右端对齐保持不变（2 行 668/668，8 行 654/654）
+
+### 1.12 窗口左侧软件名后显示版本号
+
+- 需求：标题栏左侧软件名后显示当前版本号
+- 改动：`APP_VERSION = '1.32 beta'`（1.31-fix.1 时为 `v1.31-fix.1`）；`_window_title_base()` 返回
+  `VoiceTransl 1.32 beta`，替换初始 `setWindowTitle`、`_refresh_window_title()`、
+  `_on_progress_title()` 中的裸 `_('window_title')`，这样运行状态标题也保留版本号
+- 验证：`test_window_title_base_includes_version` 通过；重新打包并覆盖安装版
+
+### 1.13 自动推荐的听写模型改为 Haas-ja-v1.0 f16（国内镜像直连）
+
+- `recommend_local_models()`：`asr` 固定为 `asr-haas-f16`（原 ≥13 GB → `asr-q8`、否则 `asr-q4`）；
+  `aligner` 规则不变（≥13 GB → `aligner-f16`，否则 `aligner-q4`）。Haas 权重仅 1.2 GB，所有能跑
+  本地翻译的卡都放得下，不再按显存降级听写模型
+- `MODEL_CATALOG['asr-haas-f16']` 增加 `download_url`：
+  `https://hf-mirror.com/cstr/Haas-ja-v1.0-GGUF/resolve/main/haas-ja-v1.0-f16.gguf`
+  （实测国内直连 302→200，`Content-Length: 1232807488` 与 `bytes` 完全一致）
+- `download_catalog_model()` 先取条目自带的 `download_url`，再去重拼接通用 `MODEL_BASE_URLS`
+  （hf-mirror → 官方 HF），保持「镜像直连/代理 → 官方代理/直连」的尝试顺序与字节数校验
+- 显存不足提示清单里的示例文件由 `asr-q4` 改为 `asr-haas-f16`；单元测试更新并新增国内地址断言
+
+### 1.14 1.32 beta 发布内容
+
+相对 v1.31-fix.1 累积：
+- 听写升级：CrispASR 0.8.28 → 0.8.60；支持 Haas-ja-v1.0（默认推荐 `haas-ja-v1.0-f16.gguf`，后端自动切 `haas`）
+- 进度面板：总进度 + 每任务彩色进度条/当前任务/单任务用时/批次已用时→总用时；阶段进度映射 5 个阶段
+- 自动模型配置：按显存推荐 + hf-mirror 一键下载（带字节校验）、窗口标题显示阶段与版本
+- 稳定性：编码容错（任意坏字节不中断批次）、VAD 权重多通道自动补齐、串行模式模型常驻、ASR 前显存护栏
+- 交互：点 × 最小化到托盘（默认勾选）、翻译后不保存原始字幕开关、标题栏阶段与版本号
+
 ## 二、下载
 
 到 [Releases](../../releases) 下载 **`VoiceTransl-Fix-WinCUDA.zip`**（约 1.8 GiB）。
 
-- 内置 `llama.cpp b10430` CUDA 12.4 版、`CrispASR v0.8.28` CUDA 版、`ffmpeg 9.0.1`
+- 内置 `llama.cpp b10430` CUDA 12.4 版、`CrispASR v0.8.60` CUDA 版、`ffmpeg 9.0.1`
 - **不含模型**，首次使用请按下一节放好权重
 - SHA256：`bbfeb2276013392d0d66035d7e92c96d35d95679996b1cc1b156fdb54a45d81d`
 - 已内置 `crispasr/cache/firered-vad.gguf`，不需要联网下载
@@ -321,7 +747,7 @@ VoiceTransl/
 
 | 文件名 | 用途 | 说明 |
 | --- | --- | --- |
-| `firered-vad.gguf` | VAD 语音活动检测 | **本发行包已内置，无需下载**。自己从源码构建时需要手动放一份：[cstr/firered-vad-GGUF](https://huggingface.co/cstr/firered-vad-GGUF)，否则 CrispASR 会尝试联网下载，失败即退出 |
+| `firered-vad.gguf` | VAD 语音活动检测 | **本发行包已内置，无需下载**。自己从源码构建时**也不用管**：程序发现缺失会自动从 `hf-mirror.com`（国内直连可用）下载，官方 HF 作后备；4 个通道都失败才报错并给出手动地址。手动地址：[cstr/firered-vad-GGUF](https://huggingface.co/cstr/firered-vad-GGUF) |
 
 ### 3.4 模型选择建议
 
@@ -369,7 +795,7 @@ pip install -r requirements.txt
 
 # 运行时二进制：从官方 release 取 llama.cpp / CrispASR / ffmpeg 放进 llama/ crispasr/ ffmpeg/
 #   llama.cpp  b10430  cuda-12.4：https://github.com/ggml-org/llama.cpp/releases
-#   CrispASR   v0.8.28 cuda      ：https://github.com/CrispStrobe/CrispASR/releases
+#   CrispASR   v0.8.60 cuda      ：https://github.com/CrispStrobe/CrispASR/releases
 #   ffmpeg     9.0.1             ：https://github.com/GyanD/codexffmpeg/releases
 
 python -m PyInstaller --clean --noconfirm translate.spec --distpath .
@@ -388,7 +814,8 @@ git fetch upstream
 git merge upstream/main
 ```
 
-改动集中在 `GalTransl/Thinking.py` 和 `tests/test_thinking_requests.py` 两个文件，冲突面很小。
+改动集中在 `GalTransl/Thinking.py`、`app.py`、`input_utils.py`、`i18n.py` 和 `tests/` 下的几个测试文件，冲突面仍然很小；
+其中编码修复和进度面板都是**纯增量**，不改变上游既有的函数签名（只加了可选参数）。
 
 ---
 
