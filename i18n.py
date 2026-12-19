@@ -30,6 +30,10 @@ TRANSLATIONS = {
         "model_setup_applied": "[INFO] 本地模型已配置：{translation}",
         "io_close_to_tray_checkbox": "点关闭时最小化到托盘",
         "io_close_to_tray_tip": "勾选后点窗口右上角的 × 不会退出，而是收进托盘继续跑任务；要真正退出请右键托盘图标选「退出」。",
+        "io_allow_multi_instance_checkbox": "允许同时运行多个实例（多开）",
+        "io_allow_multi_instance_tip": "默认同一时间只允许运行一个 VoiceTransl。勾选后再启动可同时打开多个窗口（下次启动生效）。",
+        "single_instance_title": "VoiceTransl 已在运行",
+        "single_instance_message": "默认同一时间只允许运行一个 VoiceTransl。\n\n如需同时打开多个窗口，请在「输入输出」页勾选「允许同时运行多个实例（多开）」，保存后重新打开即可。",
 
         # === Tab Names (navigation) ===
         "tab_about": "关于",
@@ -443,6 +447,10 @@ TRANSLATIONS = {
         "model_setup_applied": "[INFO] Local model configured: {translation}",
         "io_close_to_tray_checkbox": "Minimize to tray on close",
         "io_close_to_tray_tip": "When enabled, clicking the window × hides it to the tray and keeps working; use Quit in the tray menu to exit for real.",
+        "io_allow_multi_instance_checkbox": "Allow multiple instances",
+        "io_allow_multi_instance_tip": "By default only one VoiceTransl can run at a time. Enable this to open several windows at once (takes effect on next launch).",
+        "single_instance_title": "VoiceTransl is already running",
+        "single_instance_message": "Only one VoiceTransl instance is allowed by default.\n\nTo open several windows at once, enable \"Allow multiple instances\" on the Input/Output tab, save, and launch again.",
 
         # === Tab Names (navigation) ===
         "tab_about": "About",
@@ -858,6 +866,10 @@ TRANSLATIONS = {
         "model_setup_applied": "[INFO] ローカルモデルを設定しました：{translation}",
         "io_close_to_tray_checkbox": "閉じるときはトレイに格納",
         "io_close_to_tray_tip": "オンにすると × で閉じてもトレイに格納され、処理は続きます。完全に終了するにはトレイメニューの「終了」を使ってください。",
+        "io_allow_multi_instance_checkbox": "複数インスタンスの同時実行を許可（多重起動）",
+        "io_allow_multi_instance_tip": "既定では VoiceTransl は同時に 1 つしか起動できません。オンにすると複数ウィンドウを同時に開けます（次回起動時から有効）。",
+        "single_instance_title": "VoiceTransl は既に起動しています",
+        "single_instance_message": "既定では VoiceTransl は同時に 1 つしか起動できません。\n\n複数ウィンドウを開くには「入出力」タブで「複数インスタンスの同時実行を許可（多重起動）」をオンにして保存し、再度起動してください。",
 
         # === Tab Names (navigation) ===
         "tab_about": "概要",
