@@ -686,6 +686,158 @@ if free >= need: 保持常驻
 - 稳定性：编码容错（任意坏字节不中断批次）、VAD 权重多通道自动补齐、串行模式模型常驻、ASR 前显存护栏
 - 交互：点 × 最小化到托盘（默认勾选）、翻译后不保存原始字幕开关、标题栏阶段与版本号
 
+### 1.15 支持 Haas-ja-v1.5（上游 GGUF 布局自动转换为 CrispASR 兼容布局）
+
+#### 现象
+
+用户把官方 `haas-ja-v1.5-f16.gguf`（1,235,063,584 字节）放进 `_internal\crispasr\` 并选中它听写，
+任务失败，日志：
+
+```
+parakeet: unsupported GGUF architecture/layout for '...\haas-ja-v1.5-f16.gguf':
+  no supported transducer predictor or compatible CTC head found.
+crispasr[parakeet]: failed to load model ...
+crispasr: error: failed to initialise backend 'haas'
+[ERROR] CrispASR exited with code 13
+```
+
+#### 根因
+
+1. **上游 v1.5 GGUF 不是给 CrispASR 的布局**。Haas-ja-v1.5 官方 GGUF 由
+   `third-intelligence/Haas-ASR` 的 `ondevice/gguf/convert.py` 生成，给独立的 `haas-gguf`
+   运行时用：超参数是 `haas.encoder.*` / `haas.preprocessor.*` / `haas.prednet.*` / `haas.joint.*`，
+   张量沿用 NeMo 名字（`encoder.layers.N.self_attn.linear_q.weight`、
+   `decoder.prediction.dec_rnn.layers.N.q_proj.weight`、`joint.joint_net.2.weight`），
+   Conformer 卷积的 BatchNorm 已在转换时折进 depthwise 卷积（没有 `conv.bn.*` 张量）。
+2. **CrispASR 0.8.60（乃至最新 0.8.61，2026-12-18）只认 Haas-ja-v1.0 的布局**：
+   `parakeet.cpp` 先调 `core_parakeet_gguf::has_predictor()`，判据是存在
+   `decoder.embed.weight` 或 `decoder.lstm.0.w_ih`；v1.5 里对应张量叫
+   `decoder.prediction.embed.weight`，于是判定「没有可用 predictor 也没有兼容 CTC 头」直接失败。
+   上游 v0.8.50–v0.8.61 的 release notes 与 `docs/haas-ja.md` 均未包含 v1.5。
+3. 两层模型**权重集合与形状完全对应**（24 层 FastConformer d_model=1024 + 2 层 KDA predictor
+   pred_hidden=640 + TDT joint hidden=640、vocab 3072 / blank 3072 / durations `[0,1,2,3,4]`），
+   差异只在「名字 + 少量 singleton 维度 + BN 是否已折叠 + 元数据键名」，因此无需重编二进制，
+   做一次无损布局翻译即可让现有 0.8.60 运行时加载。
+
+#### 证据（本地解析 GGUF 头逐项比对 v1.0 vs v1.5）
+
+- v1.0（CrispASR 可读）：`parakeet.*` 26 个键 + `haas.kda_num_heads=5 / head_dim=64 / conv_size=4 /
+  final_norm=true`；张量 `decoder.embed.weight (640,3073)`、`decoder.kda.N.{q_proj,k_proj,v_proj,
+  q_conv(4,320),...,a_log,dt_bias,b_proj,...}`、`decoder.kda.norm.N`、`decoder.kda.final_norm`、
+  `joint.enc / joint.pred / joint.out (640,3078)`、`encoder.pre.*`、`encoder.layers.N.{norm_ff1,
+  ff1.linear1/2,norm_attn,attn.q/k/v/out/pos,attn.pos_bias_u/v,norm_conv,conv.pw1(1,1024,2048),
+  conv.pw2(1,1024,1024),conv.dw(9,1,1024),conv.dw.bias,conv.bn.*,norm_ff2,ff2.*,norm_out}`。
+- v1.5（上游）：`haas.encoder.d_model=1024, n_layers=24, n_heads=8, ff_expansion_factor=4,
+  subsampling_factor=8, conv_kernel_size=9, xscaling=true`、`haas.prednet.pred_hidden=640,
+  pred_rnn_layers=2, kda_num_heads=5, kda_head_dim=64, kda_conv_size=4, kda_final_norm=true`、
+  `haas.vocab_size=3072, blank_id=3072, decoding.durations=[0,1,2,3,4]`，与 v1.0 数值一致；
+  张量一一对应，另多出 `mode_tags.prednet_term (640,1)` 与 `speaker_modulation.proj.0.{weight(192,2048),
+  bias(2048)}`（v1.5 新增的 intended 模式与 focus 模式 FiLM；不传说话人向量/用默认 verbatim 时为零效应），
+  少 `conv.bn.*` 且卷积权重已折叠。
+- v1.0 自带 `tokenizer.ggml.tokens`（3072 条）；v1.5 同样带 `tokenizer.ggml.tokens/scores/token_type`，
+  词表可直接复用。
+
+#### 改动
+
+- **新增 `haas_compat.py`（纯标准库，无第三方依赖）**
+  - `is_upstream_haas_v15(path)`：只读 GGUF KV，`general.architecture=='haas'` 且有 `haas.encoder.*` 键即判定为上游布局；
+  - `convert_upstream_haas_to_crispasr(src, dst)`：
+    - 张量改名映射（见上表；`conv.pointwise_conv1/2.weight` 由 `(in,out)` 变 `(1,in,out)`，
+      KDA `q/k/v_conv1d.weight` 由 `(k,1,ch)` 变 `(k,ch)`，**只改头信息里的维度、字节顺序不变**）；
+    - 写回 v1.0 的 `parakeet.*` 26 个键 + `haas.kda_*`，保留 `general.*`/`tokenizer.*`，丢弃其余 `haas.*`；
+    - 每层补 4 个恒等 BN 张量：`conv.bn.weight = sqrt(1+1e-5)`、`bias = 0`、`running_mean = 0`、
+      `running_var = 1`。CrispASR 加载时按 `s = bn.weight / sqrt(running_var + 1e-5)` 折叠，恰好 `s = 1`，
+      depthwise 权重保持原值；
+    - 丢弃 `mode_tags.prednet_term` 与 `speaker_modulation.proj.0.*`；
+    - 张量按头信息顺序紧密重排（gguf 读取器会校验 offset 必须等于期望值，不能留原文件里被丢弃张量的空洞）；
+    - 写 `.part` 再 `os.replace` 原子落盘；未知张量/截断文件抛 `ValueError`。
+  - `ensure_crispasr_compatible_model(path)`：非 GGUF / 不存在 / 非上游布局原样返回；上游 v1.5 转换到
+    `project/cache/crispasr_models/<文件名>.crispasr.gguf`，旁车 `.meta.json` 记录源文件大小与 mtime_ns，
+    命中缓存直接复用。
+- **`app.py`**：顶部 `from haas_compat import ensure_crispasr_compatible_model`；
+  `_build_crispasr_command()` 解析出模型绝对路径后调用 `ensure_crispasr_compatible_model()`，
+  生成命令里的 `--model` 指向兼容缓存文件（GUI 听写、离线自测、后台任务三条路径共用此函数，全部生效）。
+  模型下拉框仍列出原始 `haas-ja-v1.5-f16.gguf`；`_recommended_backend_for_model()` 按文件名含 `haas`
+  已自动选 `--backend haas`，无需改动。
+- **测试 `tests/test_haas_compat.py`**：自造极小的上游 v1.5 布局 GGUF（d_model=4、1 层），断言改名/维度/
+  字节不变/BN 常量/元数据映射/丢弃张量、缓存复用、`_build_crispasr_command` 输出指向转换后模型。
+
+#### 验证
+
+- 单元测试：`tests.test_haas_compat` 3 条全过；全量 `unittest discover` 仅剩 README 已列的环境性失败
+  （`test_crispasr_workflow` 3 error+1 failure、`test_utils`、`test_headless_skill`），无新增失败。
+- 真实模型转换：`haas-ja-v1.5-f16.gguf` → `haas-ja-v1.5-f16.crispasr.gguf` 耗时 **0.68 s**（1.2 GB），
+  文件 1,233,550,368 字节；CrispASR 0.8.60 加载成功：
+  `parakeet: vocab=3072 d_model=1024 ... pred=640 joint=640`、`BN folded into conv_dw weights for 24 layers`。
+- 6.8 s 日语测试音频（`assets/offline_model_test/ja.mp3`，项目完整参数模板含 VAD/forced aligner/
+  split-on-punct）：v1.5 转换模型 exit 0，输出
+  「これは、音声認識モデルが正しく動作するか確認するためのテスト音声です。」，
+  与 `haas-ja-v1.0-f16.gguf` 逐字一致（标点差异来自两版模型本身）；耗时 1.30 s（5.3x）vs v1.0 的 1.23 s（5.5x）。
+- 4 分 07 秒歌曲（`majiko-アイロニ`）对照：两模型均 exit 0，耗时同为 ~9.7 s（约 24x 实时），
+  v1.5 输出标点更多、文本连贯。
+- `PyInstaller --distpath dist_v15 app.spec` 重新打包并 `robocopy /E /XD cache` 覆盖安装版，
+  安装目录 `_internal/project/cache/crispasr_models/` 已预热兼容模型；归档检查 `PYZ.pyz` 内包含 `haas_compat`；
+  `crispasr.exe` 直接用该缓存模型复测 exit 0。
+
+### 1.16 默认单实例运行（可勾选多开）+ 关于页仓库链接改到修复版仓库
+
+- **需求**：① 程序默认只允许运行 1 个，用户可在设置里允许同时运行多个实例；② 「查看代码仓库」按钮链接改为
+  `https://github.com/loopcc/VoiceTransl-Fix-WinCUDA`（原来指向上游 `shinnpuru/VoiceTransl`）。
+- **单实例实现（`app.py`）**：
+  - Windows 命名互斥体 `Local\VoiceTransl_SingleInstance_<sha1(程序目录)[:16]>`，按安装目录区分：
+    同一目录默认只跑一个，不同目录/副本互不影响；进程退出/句柄关闭自动释放，不会像 lock 文件那样留死锁。
+  - `__main__` 在创建 `QApplication` 前读 `gui_settings.yaml` 的 `allow_multi_instance`（缺省/非 `true` 即单实例），
+    非多开模式下 `_try_acquire_single_instance()` 失败（`ERROR_ALREADY_EXISTS=183`）时弹出提示框并 `exit(0)`；
+    提示框前先按保存的 `ui_language` 切好语言。非 Windows 平台不限制。
+  - 界面：「输入输出」页新增复选框「允许同时运行多个实例（多开）」，默认不勾选，`_apply_config_tooltips()` 加
+    tooltip，`save_config()/load_config()` 读写 `allow_multi_instance`，`_retranslate_ui()` 三语同步；
+    勾选后保存，下次启动生效（已运行的进程不会被踢出）。布局上与「翻译完成后不保存原始字幕文件」同一行：
+    `QHBoxLayout` 左放原始字幕复选框、`addStretch()` 后右放多开复选框（离屏实测二者 y 同为 486、
+    多开 x=581 > 原始字幕 x=9）。
+  - i18n 三语新增 `io_allow_multi_instance_checkbox` / `io_allow_multi_instance_tip` /
+    `single_instance_title` / `single_instance_message`。
+- **仓库链接**：`app.py` 新增 `REPO_URL = 'https://github.com/loopcc/VoiceTransl-Fix-WinCUDA'`，
+  `btn_wiki`（`📖 查看代码仓库`）改为 `open_url(REPO_URL)`。
+- **测试 `tests/test_single_instance.py`**：仓库链接常量、`allow_multi_instance` 默认关闭且只认布尔 `true`、
+  互斥体名按目录区分、第二次获取被挡且释放后可再获取、三语 key 齐全，共 5 条通过；另用两个子进程验证
+  `first: acquired | while running: blocked | after exit: acquired`。
+- **验证**：新增测试 5 条通过；全量 `unittest discover`（144 条）仅剩既有环境性失败；重新打包 `dist_v16`
+  并覆盖安装版。
+
+### 1.17 子进度条也显示「已用时：」与「总用时：」
+
+- **需求**：任务列表里每个子进度条右侧原来只在结束后显示裸时长（`38秒` / `2分14秒`），希望和总进度条一样带前缀。
+- **改动（`app.py`）**：
+  - `TaskProgressRow.set_duration(seconds=None, finished=True)`：`finished=True` 用 `progress_total_elapsed`（「总用时：X」），
+    `False` 用 `progress_elapsed`（「已用时：X」），`seconds is None` 清空。
+  - `TaskProgressBoard._refresh_elapsed()`：每秒 tick 时先把所有未结束且已启动的子任务行刷新为「已用时：X」，
+    再做全局计时（全局逻辑不变）。
+  - `set_state()` 结束行时：`done` / `skipped` → 冻结为「总用时：X」；`failed` / `cancelled` 属于中途停止 →
+    冻结为「已用时：X」（与全局取消时冻结在「已用时」的语义一致）。
+- **验证**：新增 `tests/test_progress_rows_elapsed.py`（offscreen Qt + 假时钟）断言：
+  运行中 65 秒显示「已用时：1分05秒」；`done` 后「总用时：1分05秒」且后续 tick 不变；
+  `cancelled` 冻结在「已用时：30秒」；`skipped` 显示「总用时：5秒」。全量 145 条测试仅剩既有环境性失败；
+  重新打包 `dist_v18` 并覆盖安装版。
+
+### 1.18 输入输出页「输出」选项区重排：两列网格对齐
+
+- **现象**：用户截图反馈选项区「乱七八糟」——「输出到源文件目录 / 完成后自动关机 / 点关闭时最小化到托盘」
+  三个复选框被 `stretch` 甩到左中右三处；下一行「翻译完成后不保存原始字幕文件 / 允许同时运行多个实例（多开）」
+  又被撑到两端，且中间夹着「输出目标 / 文件格式」行，视觉上不成组、对齐凌乱。
+- **改动（`app.py` `initInputOutputTab`）**：
+  - 顺序调整：输出目录行 → **输出目标 / 文件格式** 行 → 选项网格；不再让复选框行插在输出目录和格式之间。
+  - 5 个复选框放进 `QGridLayout` 两列网格（`horizontalSpacing=8`、`verticalSpacing=8`，两列各 `stretch=1`）：
+    左列（输出相关）= 输出到源文件目录(row0)、翻译完成后不保存原始字幕文件(row1)；
+    右列（程序行为）row0 用嵌套 `QHBoxLayout` 放「完成后自动关机」+ stretch +「点关闭时最小化到托盘」，
+    后者推到该行最右端；row1 放「允许同时运行多个实例（多开）」。多开与「不保存原始字幕」保持同行且位于其右侧
+    （保留 1.16 的位置关系），托盘复选框与「完成后自动关机」同行并贴右边缘（与「文件格式」下拉框右端对齐）。
+  - 顺带补齐 `_retranslate_ui()` 里漏掉的 `discard_original_srt_checkbox` / `close_to_tray_checkbox` 文案绑定，
+    并把 `close_to_tray_checkbox` 的 tooltip 加入 `_apply_config_tooltips()`，切换语言后不再残留旧语言。
+- **验证**：离屏实测 1180×820：左列 x=9 与「输出目标」标签对齐，右列 x=437 与「文件格式」标签 x=436 对齐；
+  行 y=459/490 等距 31px；自动关机 x=437 w=178..615、托盘 x=661 y=459 右端 856（同一行最右，
+  与「文件格式」下拉框右端 x=856 对齐），多开 x=437 y=490 右端 856；复选框宽度 420/419、sizeHint 最大 263 不截断；
+  全量 145 条测试仅剩既有环境性失败；重新打包 `dist_v21` 并覆盖安装版。
+
 ## 二、下载
 
 到 [Releases](../../releases) 下载 **`VoiceTransl-Fix-WinCUDA.zip`**（约 1.8 GiB）。

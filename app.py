@@ -1,4 +1,5 @@
 import sys, os
+import hashlib
 
 _FROZEN = hasattr(sys, '_MEIPASS')
 os.chdir(sys._MEIPASS) if _FROZEN else os.chdir(os.path.dirname(os.path.abspath(__file__)))
@@ -11,11 +12,92 @@ import socket
 import tempfile
 
 APP_VERSION = '1.32 beta'
+REPO_URL = 'https://github.com/loopcc/VoiceTransl-Fix-WinCUDA'
+
+# 单实例运行：默认同一安装目录只允许一个 VoiceTransl 进程；gui_settings.yaml 里
+# allow_multi_instance 为 true 时放开（多开）。Windows 用命名互斥体，进程退出即释放。
+SINGLE_INSTANCE_SETTING_KEY = 'allow_multi_instance'
+_SINGLE_INSTANCE_MUTEX_PREFIX = 'Local\\VoiceTransl_SingleInstance_'
+_single_instance_mutex_handle = None
 
 
 def _window_title_base() -> str:
     """窗口左侧的软件名 + 当前版本号，运行中拼状态时也复用同一前缀。"""
     return f"{_('window_title')} {APP_VERSION}"
+
+
+def _read_gui_setting(name, default=None):
+    """只读 gui_settings.yaml 里的单个值；启动早期（QApplication 之前）也要能用。"""
+    try:
+        if os.path.exists('gui_settings.yaml'):
+            with open('gui_settings.yaml', 'r', encoding='utf-8') as f:
+                settings = yaml.safe_load(f) or {}
+            if isinstance(settings, dict):
+                return settings.get(name, default)
+    except Exception:
+        pass
+    return default
+
+
+def _multi_instance_allowed() -> bool:
+    """默认只允许运行一个实例；只有明确勾选 allow_multi_instance=true 才允许多开。"""
+    return _read_gui_setting(SINGLE_INSTANCE_SETTING_KEY, False) is True
+
+
+def _single_instance_mutex_name(base_dir=None) -> str:
+    """按程序目录区分锁：同一安装目录默认只跑一个，不同目录/副本互不影响。"""
+    base = os.path.abspath(base_dir or os.getcwd())
+    digest = hashlib.sha1(base.lower().encode('utf-8')).hexdigest()[:16]
+    return f'{_SINGLE_INSTANCE_MUTEX_PREFIX}{digest}'
+
+
+def _try_acquire_single_instance(mutex_name=None):
+    """尝试获取单实例锁。
+
+    成功返回互斥体句柄（调用方需保持到进程结束）；已被其他进程占用返回 None。
+    非 Windows 平台没有这个约束，直接返回 True。
+    """
+    global _single_instance_mutex_handle
+    if os.name != 'nt':
+        return True
+    import ctypes
+    from ctypes import wintypes
+
+    name = mutex_name or _single_instance_mutex_name()
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    ERROR_ALREADY_EXISTS = 183
+    handle = kernel32.CreateMutexW(None, False, name)
+    if not handle:
+        # 创建失败（极端情况）时不拦用户，避免程序打不开
+        return True
+    if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+        kernel32.CloseHandle(handle)
+        return None
+    _single_instance_mutex_handle = handle
+    return handle
+
+
+def _close_single_instance_handle(handle) -> None:
+    """释放互斥体句柄（正常运行时由进程退出自动释放，测试/异常清理用）。"""
+    global _single_instance_mutex_handle
+    if os.name != 'nt' or handle in (None, True):
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        kernel32.CloseHandle(handle)
+    except Exception:
+        pass
+    if handle == _single_instance_mutex_handle:
+        _single_instance_mutex_handle = None
 
 
 def _resolve_ffmpeg() -> tuple[str, str]:
@@ -49,6 +131,7 @@ from PyQt5.QtWidgets import (
     QApplication, QVBoxLayout, QFileDialog, QFrame, QSystemTrayIcon, QMenu,
     QAction, QHBoxLayout, QCheckBox, QDialog, QLabel, QWidget, QLayout,
     QStackedWidget, QScrollArea, QSizePolicy, QMessageBox, QProgressDialog,
+    QGridLayout,
 )
 from qfluentwidgets import PushButton as QPushButton, TextEdit as QTextEdit, LineEdit as QLineEdit, ComboBox as QComboBox, Slider as QSlider, PlainTextEdit as QPlainTextEdit, SplashScreen, SpinBox as QSpinBox
 from qfluentwidgets import (
@@ -82,6 +165,7 @@ from input_utils import (
 )
 from network_utils import is_loopback_endpoint, model_request
 from GalTransl.Thinking import thinking_body
+from haas_compat import ensure_crispasr_compatible_model
 
 
 NO_TRANSCRIPTION = '不进行听写'
@@ -537,6 +621,12 @@ def _build_crispasr_command(
     model_path = Path(model_file)
     if not model_path.is_absolute():
         model_path = crispasr_dir / model_path
+    # Haas-ja-v1.5 官方 GGUF 是上游 haas-gguf 布局，CrispASR 0.8.60 的 parakeet 运行时
+    # 不认（报 no supported transducer predictor）。这里按需转换成兼容布局并缓存，
+    # v1.0 模型与已是 CrispASR 布局的文件原样返回。
+    model_path = Path(ensure_crispasr_compatible_model(
+        model_path, log=lambda message: print(f'[INFO] {message}', flush=True),
+    ))
 
     if aligner_file:
         aligner_path = Path(aligner_file)
@@ -1823,8 +1913,13 @@ class TaskProgressRow(QWidget):
         """是不是正在跑的那条：是就在文件名前面亮红字「当前任务：」。"""
         self.current_tag.setText(_('progress_current_tag') if is_current else '')
 
-    def set_duration(self, seconds=None):
-        self.duration_label.setText('' if seconds is None else _format_elapsed(seconds))
+    def set_duration(self, seconds=None, finished: bool = True):
+        """右侧用时列：进行中「已用时：X」；正常结束「总用时：X」；失败/取消按「已用时：X」冻结。"""
+        if seconds is None:
+            self.duration_label.setText('')
+            return
+        key = 'progress_total_elapsed' if finished else 'progress_elapsed'
+        self.duration_label.setText(_(key, time=_format_elapsed(seconds)))
 
     def set_state(self, state: str, percent=None):
         self._state = state
@@ -1979,7 +2074,14 @@ class TaskProgressBoard(SimpleCardWidget):
             pass
 
     def _refresh_elapsed(self):
-        """总进度条后的计时：进行中显示「已用时」，整批结束显示「总用时」。"""
+        """全局进度条与各任务子进度条后的计时：进行中显示「已用时」，整批结束显示「总用时」。"""
+        now = time()
+        # 子进度条：还没结束的任务每秒刷新「已用时：X」；结束的由 set_state 冻结为总用时/已用时
+        for key, row in self._rows.items():
+            started = self._started.get(key)
+            if started is None or row._state in FINAL_TASK_STATES:
+                continue
+            row.set_duration(max(0.0, now - started), finished=False)
         if self._batch_started is None:
             return
         total = self._total or len(self._rows)
@@ -2045,7 +2147,11 @@ class TaskProgressBoard(SimpleCardWidget):
         if state in FINAL_TASK_STATES:
             started = self._started.get(key)
             if started is not None:
-                row.set_duration(max(0.0, time() - started))
+                # 正常做完/跳过显示「总用时」；失败/取消只是中途停止，按「已用时」冻结
+                row.set_duration(
+                    max(0.0, time() - started),
+                    finished=state in ('done', 'skipped'),
+                )
             if self._current_key == key:
                 self._current_key = None
                 self._mark_current()
@@ -2218,6 +2324,10 @@ class MainWindow(QMainWindow):
             self.close_to_tray_checkbox.isChecked()
             if hasattr(self, 'close_to_tray_checkbox') else True
         )
+        allow_multi_instance = (
+            self.allow_multi_instance_checkbox.isChecked()
+            if hasattr(self, 'allow_multi_instance_checkbox') else False
+        )
         target_translation_lang = self.target_lang.currentData() if hasattr(self, 'target_lang') else 'zh-cn'
         current_lang = get_language()
 
@@ -2253,6 +2363,7 @@ class MainWindow(QMainWindow):
             'change_prompt_mode': change_prompt_mode,
             'auto_shutdown': auto_shutdown,
             'close_to_tray': close_to_tray,
+            'allow_multi_instance': allow_multi_instance,
             'log_level_filter': self.log_filter_combo.currentText(),
             'verbose_mode': self.verbose_checkbox.isChecked(),
             'ui_language': current_lang,
@@ -2315,6 +2426,8 @@ class MainWindow(QMainWindow):
             (('io_output_target_label', 'output_target_combo'), 'io_output_target_tip'),
             (('io_output_type_label', 'output_type_combo'), 'io_output_type_tip'),
             (('discard_original_srt_checkbox',), 'io_discard_original_tip'),
+            (('allow_multi_instance_checkbox',), 'io_allow_multi_instance_tip'),
+            (('close_to_tray_checkbox',), 'io_close_to_tray_tip'),
             (('enable_segment_checkbox',), 'io_segment_tip'),
             (('dict_before_label', 'before_dict'), 'dict_before_tip'),
             (('dict_gpt_label', 'gpt_dict'), 'dict_gpt_tip'),
@@ -3026,6 +3139,9 @@ class MainWindow(QMainWindow):
             if hasattr(self, 'close_to_tray_checkbox'):
                 self.close_to_tray_checkbox.setChecked(
                     gui_settings.get('close_to_tray', True) is not False)
+            if hasattr(self, 'allow_multi_instance_checkbox'):
+                self.allow_multi_instance_checkbox.setChecked(
+                    gui_settings.get(SINGLE_INSTANCE_SETTING_KEY, False) is True)
             # 日志级别过滤和详细模式
             log_filter = gui_settings.get('log_level_filter', 'ALL')
             if hasattr(self, 'log_filter_combo'):
@@ -3563,7 +3679,7 @@ class MainWindow(QMainWindow):
 
         # wiki button
         self.btn_wiki = QPushButton(_("about_wiki_btn"))
-        self.btn_wiki.clicked.connect(lambda: open_url("https://github.com/shinnpuru/VoiceTransl"))
+        self.btn_wiki.clicked.connect(lambda: open_url(REPO_URL))
         self.about_layout.addWidget(self.btn_wiki)
 
         # sponsorship buttons
@@ -3629,6 +3745,9 @@ class MainWindow(QMainWindow):
             'output_dir_button': 'io_browse_dir_btn',
             'use_input_dir_checkbox': 'io_use_input_dir_checkbox',
             'auto_shutdown_checkbox': 'io_auto_shutdown_checkbox',
+            'discard_original_srt_checkbox': 'io_discard_original_label',
+            'close_to_tray_checkbox': 'io_close_to_tray_checkbox',
+            'allow_multi_instance_checkbox': 'io_allow_multi_instance_checkbox',
             'io_output_target_label': 'io_output_target_label',
             'io_output_type_label': 'io_output_type_label',
             'run_button': 'io_run_btn',
@@ -3900,21 +4019,6 @@ class MainWindow(QMainWindow):
         output_dir_layout.addWidget(self.output_dir_button)
         self.input_output_layout.addLayout(output_dir_layout)
 
-        selection_layout = QHBoxLayout()
-        self.use_input_dir_checkbox = QCheckBox(_("io_use_input_dir_checkbox"))
-        self.use_input_dir_checkbox.stateChanged.connect(self.update_output_dir_controls)
-        selection_layout.addWidget(self.use_input_dir_checkbox)
-        selection_layout.addStretch()
-        self.auto_shutdown_checkbox = QCheckBox(_("io_auto_shutdown_checkbox"))
-        selection_layout.addWidget(self.auto_shutdown_checkbox)
-        selection_layout.addStretch()
-        self.close_to_tray_checkbox = QCheckBox(_("io_close_to_tray_checkbox"))
-        # 默认开启：窗口关闭后收进托盘继续跑（读配置时会覆盖）
-        self.close_to_tray_checkbox.setChecked(True)
-        self.close_to_tray_checkbox.setToolTip(_("io_close_to_tray_tip"))
-        selection_layout.addWidget(self.close_to_tray_checkbox)
-        self.input_output_layout.addLayout(selection_layout)
-        
         # Subtitle target and file type are selected independently.
         format_layout = QHBoxLayout()
         self.io_output_target_label = BodyLabel(_("io_output_target_label"))
@@ -3937,11 +4041,40 @@ class MainWindow(QMainWindow):
         format_layout.addWidget(self.output_type_combo, 1)
         self.input_output_layout.addLayout(format_layout)
 
+        # 选项区统一为两列网格：左列放输出相关（输出到源文件目录 / 不保存原始字幕），
+        # 右列放程序行为（完成后自动关机 + 点关闭时最小化到托盘 / 允许同时运行多个实例）。
+        # 多开与「不保存原始字幕」同行且在其右侧；各列左对齐，不再用 stretch 把控件甩到两端。
+        self.use_input_dir_checkbox = QCheckBox(_("io_use_input_dir_checkbox"))
+        self.use_input_dir_checkbox.stateChanged.connect(self.update_output_dir_controls)
         # 听写产出的原始字幕（日文 .srt）默认不留存，只保留翻译成品
         self.discard_original_srt_checkbox = QCheckBox(_("io_discard_original_label"))
         self.discard_original_srt_checkbox.setChecked(True)
-        self.input_output_layout.addWidget(self.discard_original_srt_checkbox)
+        self.auto_shutdown_checkbox = QCheckBox(_("io_auto_shutdown_checkbox"))
+        # 默认单实例；勾选后允许同时运行多个 VoiceTransl（下次启动生效）
+        self.allow_multi_instance_checkbox = QCheckBox(_("io_allow_multi_instance_checkbox"))
+        # 默认开启：窗口关闭后收进托盘继续跑（读配置时会覆盖）
+        self.close_to_tray_checkbox = QCheckBox(_("io_close_to_tray_checkbox"))
+        self.close_to_tray_checkbox.setChecked(True)
+        self.close_to_tray_checkbox.setToolTip(_("io_close_to_tray_tip"))
 
+        option_layout = QGridLayout()
+        option_layout.setContentsMargins(0, 2, 0, 0)
+        option_layout.setHorizontalSpacing(8)
+        option_layout.setVerticalSpacing(8)
+        option_layout.addWidget(self.use_input_dir_checkbox, 0, 0)
+        option_layout.addWidget(self.discard_original_srt_checkbox, 1, 0)
+        # 右列第一行：完成后自动关机在左，点关闭时最小化到托盘推到最右边（同一行）
+        behavior_row = QHBoxLayout()
+        behavior_row.setContentsMargins(0, 0, 0, 0)
+        behavior_row.setSpacing(16)
+        behavior_row.addWidget(self.auto_shutdown_checkbox)
+        behavior_row.addStretch(1)
+        behavior_row.addWidget(self.close_to_tray_checkbox)
+        option_layout.addLayout(behavior_row, 0, 1)
+        option_layout.addWidget(self.allow_multi_instance_checkbox, 1, 1)
+        option_layout.setColumnStretch(0, 1)
+        option_layout.setColumnStretch(1, 1)
+        self.input_output_layout.addLayout(option_layout)
 
         button_layout = QHBoxLayout()
         self.run_button = QPushButton(_("io_run_btn"))
@@ -6003,7 +6136,22 @@ class MainWorker(QObject):
 if __name__ == "__main__":
     os.makedirs('project/cache', exist_ok=True)
     QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_EnableHighDpiScaling)
+    allow_multi_instance = _multi_instance_allowed()
+    if not allow_multi_instance:
+        # 弹窗要在 _() 之前切换好语言
+        saved_ui_language = _read_gui_setting('ui_language')
+        if saved_ui_language in ('zh', 'en', 'ja'):
+            set_language(saved_ui_language)
+    instance_handle = None if allow_multi_instance else _try_acquire_single_instance()
     app = QApplication(sys.argv)
+    if not allow_multi_instance and instance_handle is None:
+        # 默认单实例：已有窗口在跑时直接提示并退出（勾选「允许多开」后不再拦）
+        QMessageBox.information(
+            None,
+            _('single_instance_title'),
+            _('single_instance_message'),
+        )
+        sys.exit(0)
     main_window = MainWindow()
     main_window.show()
     sys.exit(app.exec_())

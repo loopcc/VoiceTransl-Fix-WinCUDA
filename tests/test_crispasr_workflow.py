@@ -57,18 +57,25 @@ class CrispASRWorkflowTest(unittest.TestCase):
         self.assertIn("haas", _list_crispasr_backends())
 
     def test_haas_model_command_uses_haas_backend(self):
-        # 源码树里通常没有 gguf 模型，用一个临时文件充当已存在的对齐模型
+        # 不依赖源码树里的可执行文件/模型：在临时目录放 stub crispasr.exe 与对齐文件
+        old_cwd = os.getcwd()
         with tempfile.TemporaryDirectory() as temp_dir:
-            dummy_aligner = Path(temp_dir) / "qwen3-forced-aligner-0.6b-f16.gguf"
-            dummy_aligner.write_bytes(b"stub")
-            command = _build_crispasr_command(
-                ROOT / "input.wav",
-                ROOT / "transcript",
-                "haas-ja-v1.0-f16.gguf",
-                "ja",
-                PARAM_FILE.read_text(encoding="utf-8").strip(),
-                aligner_file=dummy_aligner,
-            )
+            try:
+                os.chdir(temp_dir)
+                fake_dir = Path(temp_dir) / "crispasr"
+                fake_dir.mkdir()
+                (fake_dir / ("crispasr.exe" if os.name == "nt" else "crispasr")).write_bytes(b"stub")
+                (fake_dir / "qwen3-forced-aligner-0.6b-f16.gguf").write_bytes(b"stub")
+                command = _build_crispasr_command(
+                    ROOT / "input.wav",
+                    ROOT / "transcript",
+                    "haas-ja-v1.0-f16.gguf",
+                    "ja",
+                    PARAM_FILE.read_text(encoding="utf-8").strip(),
+                    aligner_file="qwen3-forced-aligner-0.6b-f16.gguf",
+                )
+            finally:
+                os.chdir(old_cwd)
         self.assertEqual(command[command.index("--backend") + 1], "haas")
         self.assertTrue(
             command[command.index("--model") + 1].endswith("haas-ja-v1.0-f16.gguf")
