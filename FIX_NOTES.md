@@ -838,13 +838,29 @@ crispasr: error: failed to initialise backend 'haas'
   与「文件格式」下拉框右端 x=856 对齐），多开 x=437 y=490 右端 856；复选框宽度 420/419、sizeHint 最大 263 不截断；
   全量 145 条测试仅剩既有环境性失败；重新打包 `dist_v21` 并覆盖安装版。
 
+### 1.19 重新打包替换 v1.32-beta 发布包 + 合并重提 PR
+
+- **发布包**：`E://workspace//VoiceTransl//archive//release-1.32-beta//VoiceTransl-v1.32-beta-win-cuda.zip`
+  由 `dist_v21` 重新打包（先拷入 `_internal/crispasr/cache/firered-vad.gguf`，共 3540 个文件、2,035,779,085 字节），
+  解压后 `VoiceTransl/VoiceTransl.exe` 为 16:46 构建版；先以临时名上传为 GitHub Release 资产 905183125
+  （HTTP 201，2GB 上传 5 分钟），再删除旧资产 900958657、重命名为
+  `VoiceTransl-v1.32-beta-win-cuda.zip`；GitHub API 返回 `digest: sha256:43bc2c65...de45` 与本地 SHA256 一致。
+  版本号 `v1.32-beta`、Release 标题与下载链接不变，Release 说明已按今日更新重写。
+- **代码**：修复仓库 `loopcc/VoiceTransl-Fix-WinCUDA` `main` 提交 `da2645b`（含今日 9 个文件 +1502/−36），
+  tag `v1.32-beta` 同步移到该提交；仓库 README 更新今日功能说明并把下载地址指向本仓库 Releases。
+- **PR**：`loopcc/VoiceTransl` 的 `feat/1.32-beta` 分支基于 `upstream/main`（96fb599）重写为单个干净提交
+  `bd41d68`（9 文件 +3307/−48，统一 LF 换行，去掉 fork 专属的版本号与仓库链接），PR #64 标题与说明改为
+  「feat: 解码容错、进度面板、本地模型配置与 Haas-ja 听写支持」，内容合并昨日（12-18）与今日（12-19）全部改动。
+  在 PR 分支运行 `python -m unittest discover -s tests`：135 项，仅剩仓库既有环境性失败（无 crispasr 二进制/模型、缺 tkinter）。
+
 ## 二、下载
 
-到 [Releases](../../releases) 下载 **`VoiceTransl-Fix-WinCUDA.zip`**（约 1.8 GiB）。
+到 [Releases](../../releases) 下载 **`VoiceTransl-v1.32-beta-win-cuda.zip`**（约 1.90 GiB）。
 
+- 2026-12-19 重新打包替换（同版本号 `v1.32-beta`、同下载链接），包含 Haas-ja-v1.5 支持、默认单实例 / 多开开关、子进度条用时与输出选项区重排
 - 内置 `llama.cpp b10430` CUDA 12.4 版、`CrispASR v0.8.60` CUDA 版、`ffmpeg 9.0.1`
 - **不含模型**，首次使用请按下一节放好权重
-- SHA256：`bbfeb2276013392d0d66035d7e92c96d35d95679996b1cc1b156fdb54a45d81d`
+- SHA256：`43bc2c65ae527419a9022a1b32565d9e27f349356e8de56a3cd40995beedde45`
 - 已内置 `crispasr/cache/firered-vad.gguf`，不需要联网下载
 
 解压后目录结构：
