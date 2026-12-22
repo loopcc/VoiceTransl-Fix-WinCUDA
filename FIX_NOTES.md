@@ -1038,6 +1038,35 @@ crispasr: error: failed to initialise backend 'haas'
   环境性失败；`git diff --ignore-space-at-eol` 确认 `pr/app.py` 与 `vt-final/app.py` 仅差 fork 品牌 4 处；
   推送 `bd41d68..a8e8a85` 成功。未在本地执行任何打包。
 
+### 1.27 v1.32 beta2：识别模型推荐加入 Haas-ja-v1.5 F16 + 打包上传 beta2 发行 + 同步上游 PR
+
+- **需求**：版本号改为 `1.32 beta2`（沿用 v1.32 系列命名）；识别模型推荐下载列表加入
+  `haas-ja-v1.5-f16.gguf`；把今天全部更新打包上传到 `loopcc/VoiceTransl-Fix-WinCUDA` 发行 `beta2`；
+  原作者只合了最早的 3 项，上一个 PR（#64）仍在审核，把今天所有更新/修改/删除同步到该 PR 分支。
+- **改动**：
+  - `app.py`：`APP_VERSION = '1.32 beta2'`，`_window_title_base()` → `VoiceTransl 1.32 beta2`（对应测试同步）。
+  - `MODEL_CATALOG` 新增 `asr-haas-v15-f16`：
+    `file=haas-ja-v1.5-f16.gguf`、`dir=crispasr`、`repo=third-intelligence/Haas-ja-v1.5-GGUF`、
+    `ms_repo=third-intelligence/Haas-ja-v1.5-GGUF`、`bytes=1235063584`、hf-mirror 兜底；
+    标签 `Haas-ja-v1.5 日语专家 · f16`；放入 `MODEL_DOWNLOAD_GROUPS['asr']` 紧随 v1.0 之后。
+    `_recommended_backend_for_model` 自动选 `haas`；官方 v1.5 GGUF 仍由 `haas_compat` 首次转换兼容布局并缓存。
+    ModelScope 实测 Range 206 `Content-Range: bytes 0-63/1235063584`、文件头 `GGUF`、首字节一致，与本地
+    `_internal/crispasr/haas-ja-v1.5-f16.gguf` 大小完全一致，安装版菜单直接显示已下载。
+  - 发行：`dist_v29`（PyInstaller `app.spec`，含 `firered-vad.gguf`）→ ZIP 压缩包
+    `archive/release-1.32-beta2/VoiceTransl-v1.32-beta2-win-cuda.zip`
+    （2,030,737,729 字节 / 1.891 GiB；SHA256 `646ae3796bf792e44141bcce10a15781d3a3d9cdce79c6d4831ee5795735d7a9`）。
+    复用/更新草稿 release `492786092`：tag `v1.32-beta2`、名称 `VoiceTransl 1.32 beta2`、更新说明；
+    上传唯一资产 `VoiceTransl-v1.32-beta2-win-cuda.zip` 并发布。
+  - 非 CUDA/上游 PR：`pr` 仓库 `feat/1.32-beta` 推送 `a8e8a85`（1.20~1.25 全部功能同步 + CrispASR 工作流
+    `CRISPASR_VERSION` v0.8.28→v0.8.60）与 `db28eb7`（Haas-ja-v1.5 推荐），并更新 PR #64 说明；保留上游品牌
+    （无 fork 专属版本号/仓库链接），未做任何本地打包。
+  - 本机 `E:\Program\VoiceTransl-v1.31-fix` 同步覆盖为 `dist_v29`（模型/配置/缓存保留）。
+- **验证**：
+  - `test_model_settings_sync` 22 条通过（新增 `test_haas_v15_is_in_recommended_asr_list`）；全量 167 条仅剩
+    既有环境性失败（crispasr 源码树无二进制/模型、headless skill、缺 tkinter）。
+  - 安装版 EXE 校验含 `1.32 beta2` / `asr-haas-v15-f16` / `haas-ja-v1.5-f16.gguf`，内置 `firered-vad.gguf` 仍在。
+  - `pr` 分支 `app.py` 与 `vt-final/app.py` 仅差 fork 品牌 4 处；`pr` 测试 22 条通过。
+
 ## 二、下载
 
 到 [Releases](../../releases) 下载 **`VoiceTransl-v1.32-beta-win-cuda.zip`**（约 1.90 GiB）。
