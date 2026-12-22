@@ -853,6 +853,191 @@ crispasr: error: failed to initialise backend 'haas'
   「feat: 解码容错、进度面板、本地模型配置与 Haas-ja 听写支持」，内容合并昨日（12-18）与今日（12-19）全部改动。
   在 PR 分支运行 `python -m unittest discover -s tests`：135 项，仅剩仓库既有环境性失败（无 crispasr 二进制/模型、缺 tkinter）。
 
+### 1.20 模型设置页内联下载按钮 + 本地翻译器自动匹配模型 + 窗口居中
+
+- **现象**：
+  - 启动约 1.2 秒后自动弹出「本地模型设置」推荐框并询问下载整套模型；
+  - 「模型设置」页的识别模型、对齐模型、离线模型下拉框旁没有下载入口；
+  - 切换本地翻译器时离线模型不跟着切；刷新语音模型列表后识别后端可能和当前模型不一致；
+  - 窗口打开时停在系统默认位置，不在屏幕正中间。
+- **根因**：
+  - `MainWindow.__init__` 用 `QTimer.singleShot(1200, self._check_local_models)` 保留着首次启动推荐流程；
+  - 三个模型下拉框都是直接 `addWidget`，下载能力只存在于旧推荐弹窗的批量流程里；
+  - `local_translator_group` 没有连接任何信号，`refresh_speech_model_lists()` 重建后端下拉框后只恢复旧值，
+    没有再次调用 `_sync_backend_to_model()`；
+  - `_assemble_six_tab_layout()` 里只做了 `resize(1180, 820)`，没有按屏幕可用区域居中。
+- **改动**：
+  - 删除旧启动推荐链路（定时器、`_gpu_display_name`、`_check_local_models`、旧 `_start_model_download`、
+    `_current_selection_usable`、`_apply_model_plan`），不再自动推荐/弹窗下载。
+  - 新增 `MODEL_DOWNLOAD_GROUPS`（`asr`: Haas/q8/q4，`aligner`: f16/q4，`translation`: q6k/iq4xs）；
+    识别模型、对齐模型、离线模型三个下拉框改为 `QHBoxLayout` 同行放 `下载模型` 按钮。
+  - 点击按钮弹出 `QMenu` 推荐模型列表（名称、大小 GB，已存在的带「已下载」标记）：
+    选中已存在模型直接选中并同步；未下载则后台线程 `_LocalModelSetupThread([key])` 下载，
+    `QProgressDialog` 按 0~1000 显示百分比与已下载 MB；完成后刷新下拉框、选中新模型并同步后端/翻译器、保存配置；
+    失败提示原因；同时只允许一个下载任务。
+  - 新增 `_model_matches_local_translator()` / `pick_local_model_for_translator()`：
+    本地翻译器选 `sakura` 自动匹配 sakura 模型（优先 q6k，已手选匹配项则保持），
+    选 `llamacpp` 自动匹配非 sakura 的通用模型（如 `Qwen3.5-9B-Q4_K_M.gguf`）；
+    `local_translator_group.currentTextChanged` 连接同步，`load_config()` 末尾统一校正后端与翻译器，
+    `refresh_speech_model_lists()` 末尾重新 `_sync_backend_to_model()`。
+  - 新增 `_center_widget_on_screen()`：按主屏 `availableGeometry` 居中窗口外框，
+    `initUI()` 完成后立即调用一次并在事件循环首轮用 `QTimer.singleShot(0, ...)` 再校正一次。
+  - i18n 三语新增 7 个 key（`download_model_btn/item/present_tag/exists/done/busy/failed`），
+    按钮加入 `_retranslate_ui()` 文案绑定；离线模型下载按钮随本地模式启用/禁用。
+- **验证**：
+  - 新增 `tests/test_model_settings_sync.py` 11 条全部通过（模型分组、单模型线程进度、翻译器匹配、
+    三语 key、旧自动推荐已移除、窗口居中）；全量 156 条测试仅剩既有环境性失败（crispasr 无二进制/模型 4 条、
+    headless skill、缺 tkinter）。
+  - 离屏加载安装目录实测：三个按钮与下拉框同行（asr 下拉框 x=10..620、按钮 x=628..710，y 均为 30）；
+    菜单项带「（已下载）」；切换翻译器 `sakura`/`llamacpp` 自动选中 q6k / Qwen3.5-9B；
+    识别模型切到 whisper / haas 时后端分别自动变为 `whisper` / `haas`；`center_ok=True`。
+  - 重新打包 `dist_v22` 并 `robocopy /E` 覆盖安装版（模型、firered-vad、`gui_settings.yaml`、`config.yaml` 保留）；
+    确认安装版 EXE 的 PYZ 含 `_center_on_screen` / `_build_model_download_menu` / `_start_model_download`，
+    不含 `_check_local_models`，i18n 含 `download_model_btn`；离屏启动安装版进程存活 5 秒无崩溃。
+
+### 1.21 Qwen3.5-9B 通用本地模型加入离线模型推荐列表
+
+- **现象**：离线模型「下载模型」菜单只有 Sakura q6k / iq4xs，`Qwen3.5-9B-Q4_K_M.gguf` 虽已在本机
+  （`llama/` 下 5.68 GB，用于 `llamacpp（通用本地模型）` 翻译器）却不在推荐列表里，换机器也下载不到。
+- **根因**：`MODEL_CATALOG` / `MODEL_LABELS` / `MODEL_DOWNLOAD_GROUPS['translation']` 只登记了两个 Sakura 模型。
+- **改动**：
+  - 读取本地 GGUF 元数据确认来源为 `unsloth/Qwen3.5-9B-GGUF`（`general.quantized_by=Unsloth`，
+    `general.base_model.0.repo_url=https://huggingface.co/Qwen/Qwen3.5-9B`），文件 `Qwen3.5-9B-Q4_K_M.gguf`。
+  - 新增 catalog 项 `llamacpp-qwen35-9b`：`dir=llama`、`repo=unsloth/Qwen3.5-9B-GGUF`、
+    `bytes=5680522464`、`download_url=https://hf-mirror.com/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf`；
+    标签 `Qwen3.5 9B 通用本地模型 · Q4_K_M`（5.7 GB）；加入 `MODEL_DOWNLOAD_GROUPS['translation']` 末尾。
+  - 翻译器匹配逻辑不变：`llamacpp` 仍优先选非 sakura 模型，所以新增项不会被 `sakura` 翻译器误选。
+- **验证**：hf-mirror 该地址 HEAD 返回 200、`Content-Length=5680522464`（与本地 5680522400 差 64 字节，
+  在下载校验容差内）；新增 1 条 catalog/URL 单测，`test_model_settings_sync` 12 条 + `LocalModelPlanTests` 6 条通过；
+  重新打包 `dist_v23` 覆盖安装版，离屏菜单实测第三项为
+  `Qwen3.5 9B 通用本地模型 · Q4_K_M（5.7 GB）（已下载）`；EXE 内确认含 `llamacpp-qwen35-9b` 与该镜像 URL。
+
+### 1.22 模型下载优先走魔搭（ModelScope）国内 CDN
+
+- **现象**：模型下载速度只有 0.3~0.5 MB/s（12 GB 的 Sakura q6k 要下十几个小时），
+  `hf-mirror.com` 已把 `/resolve/main/` 重定向到海外 `cas-bridge.xethub.hf.co`，不再是有效国内加速源。
+- **根因**：`download_catalog_model()` 只按 `download_url → hf-mirror → huggingface.co` 顺序试，
+  且没有给模型配置 ModelScope 国内镜像地址。
+- **改动**：
+  - 新增 `MODELSCOPE_BASE_URL = https://www.modelscope.cn/models/{repo}/resolve/master/{file}`
+    与 `model_download_urls(key)`：优先级改为 **ModelScope 国内源 → entry['download_url'] → hf-mirror → 官方 HF**
+    （自动去重）；新增 `entry['ms_repo']` 记录在魔搭上的对应仓库。
+  - 已登记并核对大小/Content-Range 与 catalog 完全一致的魔搭仓库：
+    `sakura-q6k` / `sakura-iq4xs` → `sakuraumi/Sakura-14B-Qwen3-v1.5-GGUF`；
+    `llamacpp-qwen35-9b` → `unsloth/Qwen3.5-9B-GGUF`；
+    `asr-q8` / `asr-q4` → `mysteriov/qwen3-asr-1.7b-ja-anime-GGUF`；
+    `aligner-f16` / `aligner-q4` → `cloudlnk/qwen3-forced-aligner-0.6b-GGUF`。
+  - `download_catalog_model()` 把 `modelscope.cn` 也视为国内源，直连优先、失败再试代理；
+    `asr-haas-f16` 的 GGUF 在魔搭不存在（ModelScope `third-intelligence/Haas-ja-v1.0` 只有 `.nemo`），
+    继续保留 hf-mirror 兜底。
+- **实测 benchmark**（本机直连，Python urllib Range 8 MB / 4 MB）：
+  - 改前 hf-mirror：Qwen3.5 0.35 MB/s、Sakura iq4xs 0.27 MB/s、Haas f16 0.53 MB/s；
+  - 改后 ModelScope：Qwen3.5 16.2 MB/s、Sakura iq4xs 16.8 MB/s、Sakura q6k 6.9 MB/s（首包冷）、
+    4 连接并发 Qwen3.5 23.2 MB/s（当前实现单连接即可，未引入分片并发）；
+  - 所有 7 个魔搭地址实测 `Range` 206 / `GET` 200、`Content-Length` 与 `bytes` 一致、首 4 字节 `GGUF`；
+    全地址表见 `model_download_urls()`。
+- **验证**：`test_model_settings_sync` 新增“魔搭优先顺序”与“先直连魔搭 URL”2 条测试（共 14 条），
+  `LocalModelPlanTests` 6 条通过；全量 159 条仅剩既有环境性失败；重新打包 `dist_v24` 覆盖安装版，
+  安装版 EXE 内确认含 `model_download_urls` 与 5 个魔搭仓库名。
+
+### 1.23 模型下载支持中途取消（修复「无法取消下载」）
+
+- **现象**：下载模型时进度对话框没有取消按钮，点击关闭也无法中止，只能等下载完成或强杀进程。
+- **根因**：
+  - `_start_model_download()` 创建 `QProgressDialog` 时传空取消文案并 `setCancelButton(None)`；
+  - `_LocalModelSetupThread` / `download_catalog_model()` / `_download_to()` 都没有取消参数，
+    读取循环只在 EOF 时退出，失败还会继续换下一个镜像源重试。
+- **改动**：
+  - 新增 `_DownloadCancelled` 与 `DownloadCancellation`（`threading.Event` + 锁保存当前 response）：
+    `cancel()` 置标志并关闭当前 HTTP 连接，打断阻塞中的 `read()`；`attach/detach` 在打开连接时登记/解除。
+  - `_download_to(..., cancel=None)`：下载前/每读一块前后检查取消，异常清理 `.part` 后统一转成
+    `_DownloadCancelled`；取消不会留下半截文件或 `.part`。
+  - `download_catalog_model(..., cancel=None)`：取消后立即抛出、不再尝试下一个源/代理；
+    `_LocalModelSetupThread(keys, state, cancel=None)`：捕获取消写 `phase='cancelled'`，进度回调取消后忽略。
+  - GUI：进度对话框改带「取消下载」按钮并连 `canceled → _cancel_model_download()`；点击后立即置
+    「正在取消下载…」并禁用取消按钮，轮询看到 `cancelled` 关闭对话框、不弹失败框、写状态
+    `[INFO] 已取消下载：<file>`；正常完成/失败时先 `disconnect(canceled)` 再 `close()`。
+  - i18n 三语新增 `download_model_cancel_btn` / `download_model_cancelling` / `download_model_cancelled`。
+- **验证**：
+  - 新增 3 条测试（共 17 条）：本地慢速 HTTP 流下载中途 `cancel()` → worker 3 秒内退出并抛
+    `_DownloadCancelled`、目标文件与 `.part` 都不存在；取消前已置位时不发起任何网络调用；
+    线程取消后 `state['phase']=='cancelled'`。
+  - 离屏 GUI 模拟：假下载 200 步每步 20ms，150ms 取消 → `_model_download_running=False`、对话框清空，
+    状态依次为 `正在取消下载…` / `[INFO] 已取消下载：qwen3-forced-aligner-0.6b-q4_k.gguf`；
+    正常完成分支只发 `模型下载完成`，不会被 `QProgressDialog.close()` 的 `canceled` 信号带偏。
+  - 全量测试仅剩既有环境性失败；重新打包 `dist_v25` 覆盖安装版，EXE 内确认含
+    `DownloadCancellation` / `_DownloadCancelled` / `_cancel_model_download` / 取消按钮文案与三语 key。
+
+### 1.24 识别模型推荐列表加入 Whisper large-v3-turbo 与通用 Qwen3-ASR-1.7B
+
+- **需求**：识别模型推荐列表补充用于其他语言的模型：`whisper-large-v3-turbo-f16.gguf`
+  和通用版 `Qwen3-ASR-1.7B-GGUF`（现有 `asr-q8/asr-q4` 是日文动画微调版，Haas 是日文专用）。
+- **改动**：
+  - 新增 catalog 项：
+    - `asr-whisper-turbo-f16`：本地文件名 `whisper-large-v3-turbo-F16.gguf`（与安装目录既有文件同名），
+      下载源文件名 `ggml-large-v3-turbo.bin`（`url_file`），`ms_repo=mysteriov/whisper.cpp`、
+      `repo=ggerganov/whisper.cpp`，`bytes=1624555275`；CrispASR `--backend whisper` 走 whisper.cpp ggml 格式。
+    - `asr-qwen3-q4`：`qwen3-asr-1.7b-q4_k.gguf`，`bytes=1490915200`，`ms_repo=mysteriov/qwen3-asr-1.7b-GGUF`；
+    - `asr-qwen3-q8`：`qwen3-asr-1.7b-q8_0.gguf`，`bytes=2506723200`，同仓库。
+  - `MODEL_DOWNLOAD_GROUPS['asr']` 顺序改为 Haas（日语默认）→ Whisper 多语言 → Qwen3-ASR 通用 q8/q4
+    → 日文动画 q8/q4；标签补「多语言」。
+  - `model_download_urls()` 支持 `url_file`（源仓库文件名与本地落盘名不同），魔搭/镜像 URL 均按源文件名拼接。
+  - `model_present()` 增加大小容差校验（`max(1MB, 1%)`）：既有安装里的旧版
+    `qwen3-asr-1.7b-q4_k.gguf`（1,334,415,232 字节，旧未重烘焙版）不再误报为已下载，菜单点击会下载覆盖为新版 1,490,915,200 字节。
+- **验证**：
+  - ModelScope Range 实测：Whisper 文件 `Content-Range` 总长 1624555275、首 4 字节 `lmgg`（ggml）；
+    Qwen3-ASR q4_k 1490915200 / q8_0 2506723200，首 4 字节 `GGUF`，均与 catalog 一致，走 `cdn-lfs-cn-1.modelscope.cn`。
+  - `test_model_settings_sync` 新增「多语言模型在推荐列表」与「model_present 拒绝大小不匹配文件」2 条（共 19 条通过）；
+    全量 164 条测试仅剩既有环境性失败。
+  - 安装目录离屏实测识别模型菜单 6 项：Haas / Whisper F16（已下载）/ Qwen3-ASR 多语言 q8_0 / q4_k /
+    Qwen3-ASR 日文动画 q8_0（已下载）/ q4_k（已下载）；切换 whisper / qwen3 文件时后端分别自动为
+    `whisper` / `qwen3-1.7b`；重新打包 `dist_v26` 覆盖安装版。
+
+### 1.25 修复离线模型→本地翻译器反向不同步 + 推荐模型语言标注
+
+- **现象**：
+  1. 手动把「离线模型」切到 Sakura 后，上面的「本地翻译器」仍停在 llamacpp（之前只做了翻译器→模型单向同步）；
+  2. 下载菜单里的离线模型 / 对齐模型没有注明擅长或支持的语言；
+  3. `Haas-ja-v1.0` 备注写的是「日文专用」，需求改为「日语专家」。
+- **根因**：`initAdvancedSettingTab()` 只连接了 `local_translator_group.currentTextChanged → _on_local_translator_changed`，
+  没连接 `sakura_file.currentTextChanged`；`MODEL_LABELS` 里只有识别模型带语言说明，离线模型/对齐模型没写。
+- **改动**：
+  - 连接 `sakura_file.currentTextChanged → _on_offline_model_changed()`：选 sakura 模型自动切「sakura（日语本地模型）」，
+    选非 sakura 模型自动切「llamacpp（通用本地模型）」。
+  - 新增 `_syncing_local_model_controls` 防重入标志：程序化改下拉框（双向同步、`refresh_language_model_lists`
+    清空重建）时不触发对方；`load_config()` 期间沿用 `_suppress_auto_save` 跳过两个处理器，末尾统一对齐。
+  - `MODEL_LABELS` 全面补充语言擅长说明：
+    - `asr-haas-f16`：`Haas-ja-v1.0 日语专家 · f16`；
+    - Whisper：`… 擅长约 99 种语言（小语种兜底）`；通用 Qwen3-ASR：`擅长 30 种语言+22 种中文方言`；
+      日文动画 Qwen3-ASR：`擅长日语动画/游戏`；
+    - 离线模型：Sakura `擅长日语→中文`，Qwen3.5 9B `擅长中/英/日等多语言`；
+    - 对齐模型：`支持中/英/日等 11 种语言`。
+- **验证**：
+  - `test_model_settings_sync` 新增「离线模型选择反向同步翻译器」「推荐 label 语言标注/日语专家」2 条（共 21 条通过）；
+    全量 166 条仅剩既有环境性失败。
+  - 安装目录离屏实测：选 `Qwen3.5-9B-Q4_K_M.gguf` → 本地翻译器变 `llamacpp（通用本地模型）`；
+    选 `sakura-14b-qwen3-v1.5-iq4xs.gguf` → 本地翻译器变 `sakura（日语本地模型）`；
+    三个菜单语言标注与 Haas「日语专家」显示正确；重新打包 `dist_v27` 覆盖安装版，EXE 内已确认含新代码与文案。
+
+### 1.26 今日功能更新同步到非 CUDA（上游通用）代码分支
+
+- **需求**：原作者另发非 CUDA（Vulkan/win.zip）版本；把今天所有能用（跨平台通用）的功能更新同步过去，
+  不在本机打包，只改代码。
+- **改动**：同步到 `E:\workspace\VoiceTransl\pr` 仓库 `feat/1.32-beta`（上游通用源码分支），提交
+  `a8e8a85` 并推送到 `loopcc/VoiceTransl`，PR #64 自动更新：
+  - `app.py`：完整同步 1.20~1.25 的功能更新（去自动推荐、模型设置页下载按钮与可取消进度条、
+    ModelScope 国内源、`url_file`、`model_present` 大小校验、Whisper/Qwen3-ASR 通用模型推荐、
+    离线模型↔本地翻译器双向同步、窗口居中、语言标注与「日语专家」）；
+    保留 PR 分支原有上游风格（不带 fork 专属 `APP_VERSION` / `REPO_URL` / 版本标题，仓库链接仍指
+    `shinnpuru/VoiceTransl`，与 `vt-final` 仅剩这 4 处差异）。
+  - `i18n.py`：同步 10 个下载/取消三语 key；新增 `tests/test_model_settings_sync.py`（21 条）。
+  - `.github/workflows/build.yaml`：`CRISPASR_VERSION` 从 `v0.8.28` 升到 `v0.8.60`，
+    否则非 CUDA 的 vulkan 构建仍带旧版 CrispASR，Haas-ja-v1.0/v1.5 会不兼容；
+    `v0.8.60` 的 `crispasr-windows-x86_64-vulkan.zip` 资产已确认存在。
+- **验证**：`pr` 下 `py_compile` 通过；`test_model_settings_sync` 21 条全过；全量 156 条仅剩仓库既有
+  环境性失败；`git diff --ignore-space-at-eol` 确认 `pr/app.py` 与 `vt-final/app.py` 仅差 fork 品牌 4 处；
+  推送 `bd41d68..a8e8a85` 成功。未在本地执行任何打包。
+
 ## 二、下载
 
 到 [Releases](../../releases) 下载 **`VoiceTransl-v1.32-beta-win-cuda.zip`**（约 1.90 GiB）。
