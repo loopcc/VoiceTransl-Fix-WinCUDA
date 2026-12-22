@@ -164,7 +164,8 @@ class DownloadCatalogTests(unittest.TestCase):
         keys = (
             'sakura-q6k', 'sakura-iq4xs', 'llamacpp-qwen35-9b',
             'asr-q8', 'asr-q4', 'asr-qwen3-q8', 'asr-qwen3-q4',
-            'asr-whisper-turbo-f16', 'aligner-f16', 'aligner-q4',
+            'asr-whisper-turbo-f16', 'asr-haas-v15-f16',
+            'aligner-f16', 'aligner-q4',
         )
         for key in keys:
             urls = app.model_download_urls(key)
@@ -218,6 +219,23 @@ class DownloadCatalogTests(unittest.TestCase):
         self.assertIn('日语→中文', app.MODEL_LABELS['sakura-q6k'][0])
         self.assertIn('多语言', app.MODEL_LABELS['llamacpp-qwen35-9b'][0])
         self.assertIn('11 种语言', app.MODEL_LABELS['aligner-f16'][0])
+
+    def test_haas_v15_is_in_recommended_asr_list(self):
+        self.assertIn('asr-haas-v15-f16', app.MODEL_DOWNLOAD_GROUPS['asr'])
+        entry = app.MODEL_CATALOG['asr-haas-v15-f16']
+        self.assertEqual(entry['file'], 'haas-ja-v1.5-f16.gguf')
+        self.assertEqual(entry['dir'], 'crispasr')
+        self.assertEqual(entry['ms_repo'], 'third-intelligence/Haas-ja-v1.5-GGUF')
+        self.assertEqual(entry['bytes'], 1235063584)
+        self.assertIn('日语专家', app.MODEL_LABELS['asr-haas-v15-f16'][0])
+        self.assertEqual(
+            app._recommended_backend_for_model(entry['file']), 'haas',
+        )
+        self.assertTrue(
+            app.model_download_urls('asr-haas-v15-f16')[0].startswith(
+                'https://www.modelscope.cn/models/'
+            )
+        )
 
     def test_model_present_rejects_wrong_size_file(self):
         import tempfile

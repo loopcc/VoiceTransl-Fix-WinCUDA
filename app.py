@@ -446,6 +446,17 @@ MODEL_CATALOG = {
         # 国内可直连的 hf-mirror 地址（实测 200，Content-Length 与 bytes 一致）
         'download_url': 'https://hf-mirror.com/cstr/Haas-ja-v1.0-GGUF/resolve/main/haas-ja-v1.0-f16.gguf',
     },
+    # Haas-ja-v1.5：同系列升级版（600M，日语专家）。官方 GGUF 是上游 haas-gguf 布局，
+    # 运行时由 haas_compat 自动转换成 CrispASR 兼容布局并缓存。
+    'asr-haas-v15-f16': {
+        'file': 'haas-ja-v1.5-f16.gguf',
+        'dir': 'crispasr',
+        'repo': 'third-intelligence/Haas-ja-v1.5-GGUF',
+        'ms_repo': 'third-intelligence/Haas-ja-v1.5-GGUF',
+        'bytes': 1235063584,
+        'min_vram_mb': 0,
+        'download_url': 'https://hf-mirror.com/third-intelligence/Haas-ja-v1.5-GGUF/resolve/main/haas-ja-v1.5-f16.gguf',
+    },
     'aligner-f16': {
         'file': 'qwen3-forced-aligner-0.6b-f16.gguf',
         'dir': 'crispasr',
@@ -481,6 +492,7 @@ MODEL_LABELS = {
     'asr-qwen3-q4': ('Qwen3-ASR 1.7B 多语言 · q4_k · 擅长 30 种语言+22 种中文方言', 1.5),
     'asr-whisper-turbo-f16': ('Whisper large-v3-turbo · F16 · 擅长约 99 种语言（小语种兜底）', 1.6),
     'asr-haas-f16': ('Haas-ja-v1.0 日语专家 · f16', 1.2),
+    'asr-haas-v15-f16': ('Haas-ja-v1.5 日语专家 · f16', 1.2),
     'aligner-f16': ('Qwen3 强制对齐 0.6B · f16 · 支持中/英/日等 11 种语言', 1.8),
     'aligner-q4': ('Qwen3 强制对齐 0.6B · q4_k · 支持中/英/日等 11 种语言', 0.5),
     'vad': ('FireRed VAD 语音活动检测', 0.002),
@@ -491,6 +503,7 @@ MODEL_LABELS = {
 MODEL_DOWNLOAD_GROUPS = {
     'asr': (
         'asr-haas-f16',
+        'asr-haas-v15-f16',
         'asr-whisper-turbo-f16',
         'asr-qwen3-q8',
         'asr-qwen3-q4',
