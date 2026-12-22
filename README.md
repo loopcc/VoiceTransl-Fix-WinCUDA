@@ -8,7 +8,7 @@
 
 <p align="center">简体中文 | <a href="README_EN.md">English</a></p>
 
-> ### ⚠️ 这是修改分支，不是原版（当前版本 1.32 beta）
+> ### ⚠️ 这是修改分支，不是原版（当前版本 1.32 beta2）
 >
 > 本仓库是 [shinnpuru/VoiceTransl](https://github.com/shinnpuru/VoiceTransl) 的派生分支，**只提供 Windows CUDA 版**、**不附带模型权重**。
 >

@@ -11,7 +11,7 @@ import shlex
 import socket
 import tempfile
 
-APP_VERSION = '1.32 beta'
+APP_VERSION = '1.32 beta2'
 REPO_URL = 'https://github.com/loopcc/VoiceTransl-Fix-WinCUDA'
 
 # 单实例运行：默认同一安装目录只允许一个 VoiceTransl 进程；gui_settings.yaml 里
@@ -196,13 +196,60 @@ def vad_model_present() -> bool:
         return False
 
 
-def _download_to(url: str, dest: Path, on_progress=None, timeout=30, use_proxy=True):
+class _DownloadCancelled(Exception):
+    """用户主动取消模型下载。"""
+
+
+class DownloadCancellation:
+    """下载取消令牌：记录取消标志，并关闭当前活动连接以尽快打断阻塞读取。"""
+
+    def __init__(self):
+        self._event = threading.Event()
+        self._lock = threading.Lock()
+        self._response = None
+
+    def is_set(self):
+        return self._event.is_set()
+
+    def cancel(self):
+        self._event.set()
+        with self._lock:
+            response = self._response
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
+
+    def attach(self, response):
+        with self._lock:
+            self._response = response
+            cancelled = self._event.is_set()
+        if cancelled:
+            try:
+                response.close()
+            except Exception:
+                pass
+            raise _DownloadCancelled()
+
+    def detach(self, response=None):
+        with self._lock:
+            if response is None or self._response is response:
+                self._response = None
+
+
+def _download_to(url: str, dest: Path, on_progress=None, timeout=30, use_proxy=True,
+                 cancel=None):
     """下载到 dest，先写 .part 再原子替换，避免留下半个模型文件。
 
     use_proxy=False 时强制直连：国内镜像（hf-mirror）在挂着系统代理的环境里
     往往握手超时，直连反而正常。
+    cancel 为 DownloadCancellation 时支持中途取消：立即关闭连接、删除 .part。
     """
     import urllib.request
+
+    if cancel is not None and cancel.is_set():
+        raise _DownloadCancelled()
 
     if use_proxy:
         opener = urllib.request.build_opener()
@@ -213,17 +260,29 @@ def _download_to(url: str, dest: Path, on_progress=None, timeout=30, use_proxy=T
     request = urllib.request.Request(url, headers={'User-Agent': 'VoiceTransl'})
     try:
         with opener.open(request, timeout=timeout) as response:
-            total = int(response.headers.get('Content-Length') or 0)
-            done = 0
-            with open(tmp, 'wb') as handle:
-                while True:
-                    chunk = response.read(1024 * 256)
-                    if not chunk:
-                        break
-                    handle.write(chunk)
-                    done += len(chunk)
-                    if on_progress:
-                        on_progress(done, total)
+            if cancel is not None:
+                cancel.attach(response)
+            try:
+                total = int(response.headers.get('Content-Length') or 0)
+                done = 0
+                with open(tmp, 'wb') as handle:
+                    while True:
+                        if cancel is not None and cancel.is_set():
+                            raise _DownloadCancelled()
+                        chunk = response.read(1024 * 256)
+                        if not chunk:
+                            break
+                        if cancel is not None and cancel.is_set():
+                            raise _DownloadCancelled()
+                        handle.write(chunk)
+                        done += len(chunk)
+                        if on_progress:
+                            on_progress(done, total)
+            finally:
+                if cancel is not None:
+                    cancel.detach(response)
+        if cancel is not None and cancel.is_set():
+            raise _DownloadCancelled()
         if tmp.stat().st_size < VAD_MODEL_MIN_BYTES:
             size = tmp.stat().st_size
             tmp.unlink(missing_ok=True)
@@ -234,6 +293,8 @@ def _download_to(url: str, dest: Path, on_progress=None, timeout=30, use_proxy=T
             tmp.unlink(missing_ok=True)
         except OSError:
             pass
+        if cancel is not None and cancel.is_set():
+            raise _DownloadCancelled()
         raise
 
 
@@ -297,6 +358,9 @@ MODEL_BASE_URLS = (
     'https://hf-mirror.com/{repo}/resolve/main/{file}',
     'https://huggingface.co/{repo}/resolve/main/{file}',
 )
+# 魔搭社区（ModelScope）走国内 CDN（cdn-lfs-cn-1.modelscope.cn），实测 15~18 MB/s，
+# 比 hf-mirror（重定向到 cas-bridge.xethub.hf.co，约 0.3~0.5 MB/s）快得多。
+MODELSCOPE_BASE_URL = 'https://www.modelscope.cn/models/{repo}/resolve/master/{file}'
 
 # bytes 与官网大小逐一对过；min_vram_mb 是「能装下」的整卡显存门槛（含桌面占用余量）
 MODEL_CATALOG = {
@@ -304,6 +368,7 @@ MODEL_CATALOG = {
         'file': 'sakura-14b-qwen3-v1.5-q6k.gguf',
         'dir': 'llama',
         'repo': 'SakuraLLM/Sakura-14B-Qwen3-v1.5-GGUF',
+        'ms_repo': 'sakuraumi/Sakura-14B-Qwen3-v1.5-GGUF',
         'bytes': 12121937120,
         'min_vram_mb': 16000,
     },
@@ -311,13 +376,25 @@ MODEL_CATALOG = {
         'file': 'sakura-14b-qwen3-v1.5-iq4xs.gguf',
         'dir': 'llama',
         'repo': 'SakuraLLM/Sakura-14B-Qwen3-v1.5-GGUF',
+        'ms_repo': 'sakuraumi/Sakura-14B-Qwen3-v1.5-GGUF',
         'bytes': 8180361440,
         'min_vram_mb': 11000,
+    },
+    # 通用本地模型：配「llamacpp（通用本地模型）」翻译器使用，Unsloth 量化
+    'llamacpp-qwen35-9b': {
+        'file': 'Qwen3.5-9B-Q4_K_M.gguf',
+        'dir': 'llama',
+        'repo': 'unsloth/Qwen3.5-9B-GGUF',
+        'ms_repo': 'unsloth/Qwen3.5-9B-GGUF',
+        'bytes': 5680522464,
+        'min_vram_mb': 0,
+        'download_url': 'https://hf-mirror.com/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf',
     },
     'asr-q8': {
         'file': 'qwen3-asr-1.7b-ja-anime-q8_0.gguf',
         'dir': 'crispasr',
         'repo': 'cstr/qwen3-asr-1.7b-ja-anime-GGUF',
+        'ms_repo': 'mysteriov/qwen3-asr-1.7b-ja-anime-GGUF',
         'bytes': 2506725376,
         'min_vram_mb': 13000,
     },
@@ -325,7 +402,37 @@ MODEL_CATALOG = {
         'file': 'qwen3-asr-1.7b-ja-anime-q4_k.gguf',
         'dir': 'crispasr',
         'repo': 'cstr/qwen3-asr-1.7b-ja-anime-GGUF',
+        'ms_repo': 'mysteriov/qwen3-asr-1.7b-ja-anime-GGUF',
         'bytes': 1490917376,
+        'min_vram_mb': 0,
+    },
+    # Qwen3-ASR 1.7B 通用多语言版（30 种语言 + 22 种中文方言），适合非日语内容
+    'asr-qwen3-q8': {
+        'file': 'qwen3-asr-1.7b-q8_0.gguf',
+        'dir': 'crispasr',
+        'repo': 'cstr/qwen3-asr-1.7b-GGUF',
+        'ms_repo': 'mysteriov/qwen3-asr-1.7b-GGUF',
+        'bytes': 2506723200,
+        'min_vram_mb': 13000,
+    },
+    'asr-qwen3-q4': {
+        'file': 'qwen3-asr-1.7b-q4_k.gguf',
+        'dir': 'crispasr',
+        'repo': 'cstr/qwen3-asr-1.7b-GGUF',
+        'ms_repo': 'mysteriov/qwen3-asr-1.7b-GGUF',
+        'bytes': 1490915200,
+        'min_vram_mb': 0,
+    },
+    # Whisper large-v3-turbo 多语言版（99 种语言）：CrispASR 的 whisper 后端吃 whisper.cpp
+    # 的 ggml 格式，模型目录里的文件名保持与本地既有文件一致的 whisper-large-v3-turbo-F16.gguf，
+    # 下载源文件名则是 ggerganov/whisper.cpp 的 ggml-large-v3-turbo.bin。
+    'asr-whisper-turbo-f16': {
+        'file': 'whisper-large-v3-turbo-F16.gguf',
+        'url_file': 'ggml-large-v3-turbo.bin',
+        'dir': 'crispasr',
+        'repo': 'ggerganov/whisper.cpp',
+        'ms_repo': 'mysteriov/whisper.cpp',
+        'bytes': 1624555275,
         'min_vram_mb': 0,
     },
     # Haas-ja-v1.0：600M 日文专用 FastConformer+KDA+TDT，经 parakeet 运行时执行，
@@ -343,6 +450,7 @@ MODEL_CATALOG = {
         'file': 'qwen3-forced-aligner-0.6b-f16.gguf',
         'dir': 'crispasr',
         'repo': 'cstr/qwen3-forced-aligner-0.6b-GGUF',
+        'ms_repo': 'cloudlnk/qwen3-forced-aligner-0.6b-GGUF',
         'bytes': 1841707200,
         'min_vram_mb': 13000,
     },
@@ -350,6 +458,7 @@ MODEL_CATALOG = {
         'file': 'qwen3-forced-aligner-0.6b-q4_k.gguf',
         'dir': 'crispasr',
         'repo': 'cstr/qwen3-forced-aligner-0.6b-GGUF',
+        'ms_repo': 'cloudlnk/qwen3-forced-aligner-0.6b-GGUF',
         'bytes': 529001216,
         'min_vram_mb': 0,
     },
@@ -363,14 +472,33 @@ MODEL_CATALOG = {
 }
 
 MODEL_LABELS = {
-    'sakura-q6k': ('Sakura 14B Qwen3 v1.5 · q6k（质量最高）', 12.1),
-    'sakura-iq4xs': ('Sakura 14B Qwen3 v1.5 · iq4xs（省显存）', 8.2),
-    'asr-q8': ('Qwen3-ASR 1.7B 日文动画 · q8_0', 2.5),
-    'asr-q4': ('Qwen3-ASR 1.7B 日文动画 · q4_k', 1.5),
-    'asr-haas-f16': ('Haas-ja-v1.0 日文专用 · f16', 1.2),
-    'aligner-f16': ('Qwen3 强制对齐 0.6B · f16', 1.8),
-    'aligner-q4': ('Qwen3 强制对齐 0.6B · q4_k', 0.5),
+    'sakura-q6k': ('Sakura 14B Qwen3 v1.5 · q6k（质量最高）· 擅长日语→中文', 12.1),
+    'sakura-iq4xs': ('Sakura 14B Qwen3 v1.5 · iq4xs（省显存）· 擅长日语→中文', 8.2),
+    'llamacpp-qwen35-9b': ('Qwen3.5 9B 通用本地模型 · Q4_K_M · 擅长中/英/日等多语言', 5.7),
+    'asr-q8': ('Qwen3-ASR 1.7B 日文动画 · q8_0 · 擅长日语动画/游戏', 2.5),
+    'asr-q4': ('Qwen3-ASR 1.7B 日文动画 · q4_k · 擅长日语动画/游戏', 1.5),
+    'asr-qwen3-q8': ('Qwen3-ASR 1.7B 多语言 · q8_0 · 擅长 30 种语言+22 种中文方言', 2.5),
+    'asr-qwen3-q4': ('Qwen3-ASR 1.7B 多语言 · q4_k · 擅长 30 种语言+22 种中文方言', 1.5),
+    'asr-whisper-turbo-f16': ('Whisper large-v3-turbo · F16 · 擅长约 99 种语言（小语种兜底）', 1.6),
+    'asr-haas-f16': ('Haas-ja-v1.0 日语专家 · f16', 1.2),
+    'aligner-f16': ('Qwen3 强制对齐 0.6B · f16 · 支持中/英/日等 11 种语言', 1.8),
+    'aligner-q4': ('Qwen3 强制对齐 0.6B · q4_k · 支持中/英/日等 11 种语言', 0.5),
     'vad': ('FireRed VAD 语音活动检测', 0.002),
+}
+
+# 「下载模型」按钮弹出的可选模型列表，与界面上三个模型下拉框一一对应。
+# 识别模型顺序：日语默认推荐 → 多语言（Whisper / Qwen3-ASR 通用）→ 日文动画特化版本。
+MODEL_DOWNLOAD_GROUPS = {
+    'asr': (
+        'asr-haas-f16',
+        'asr-whisper-turbo-f16',
+        'asr-qwen3-q8',
+        'asr-qwen3-q4',
+        'asr-q8',
+        'asr-q4',
+    ),
+    'aligner': ('aligner-f16', 'aligner-q4'),
+    'translation': ('sakura-q6k', 'sakura-iq4xs', 'llamacpp-qwen35-9b'),
 }
 
 
@@ -380,14 +508,73 @@ def model_path(key: str) -> Path:
 
 
 def model_present(key: str) -> bool:
+    entry = MODEL_CATALOG[key]
     try:
-        return model_path(key).stat().st_size >= 512 * 1024
+        size = model_path(key).stat().st_size
     except OSError:
         return False
+    if size < 512 * 1024:
+        return False
+    expected = entry.get('bytes') or 0
+    if expected and abs(size - expected) > max(1024 * 1024, expected * 0.01):
+        return False
+    return True
 
 
 def model_download_size_mb(keys) -> float:
     return sum(MODEL_CATALOG[k]['bytes'] for k in keys) / (1024 * 1024)
+
+
+def _model_matches_local_translator(translator, model_file):
+    """离线模型是否与本地翻译器匹配：Sakura 模型配 sakura，其余模型配 llamacpp。"""
+    translator_name = str(translator or '').lower()
+    file_name = str(model_file or '').lower()
+    if not file_name:
+        return False
+    if 'sakura' in translator_name:
+        return 'sakura' in file_name
+    if 'llamacpp' in translator_name:
+        return 'sakura' not in file_name
+    return False
+
+
+def pick_local_model_for_translator(translator, files, current=None):
+    """按本地翻译器挑选匹配的离线模型。
+
+    current 已匹配时保持不动（例如用户在两个 Sakura 量化版本里手选过 iq4xs）；
+    否则优先取推荐项（Sakura 优先 q6k，通用模型取第一个非 sakura 文件）。
+    """
+    available = [str(name) for name in files if name]
+    if not available:
+        return None
+    if current and current in available and _model_matches_local_translator(translator, current):
+        return current
+    translator_name = str(translator or '').lower()
+    if 'sakura' in translator_name:
+        candidates = [name for name in available if 'sakura' in name.lower()]
+        preferred = [MODEL_CATALOG[k]['file'] for k in MODEL_DOWNLOAD_GROUPS['translation']]
+    elif 'llamacpp' in translator_name:
+        candidates = [name for name in available if 'sakura' not in name.lower()]
+        preferred = []
+    else:
+        return None
+    if not candidates:
+        return None
+    for name in preferred:
+        if name in candidates:
+            return name
+    return candidates[0]
+
+
+def _center_widget_on_screen(widget):
+    """把窗口外框移到主屏可用区域正中央。"""
+    screen = QApplication.primaryScreen()
+    if screen is None:
+        return
+    available = screen.availableGeometry()
+    frame = widget.frameGeometry()
+    frame.moveCenter(available.center())
+    widget.move(frame.topLeft())
 
 
 def recommend_local_models(total_vram_mb):
@@ -420,26 +607,43 @@ def recommend_local_models(total_vram_mb):
     }
 
 
-def download_catalog_model(key: str, on_progress=None, timeout=60):
-    """按「镜像直连 → 镜像代理 → 官方代理 → 官方直连」的顺序下载一个模型。"""
+def model_download_urls(key: str):
+    """返回按优先级排列的下载地址：魔搭国内源 → hf-mirror → 官方 HF。"""
+    entry = MODEL_CATALOG[key]
+    source_file = entry.get('url_file') or entry['file']
+    urls = []
+    if entry.get('modelscope_url'):
+        urls.append(entry['modelscope_url'])
+    if entry.get('ms_repo'):
+        url = MODELSCOPE_BASE_URL.format(repo=entry['ms_repo'], file=source_file)
+        if url not in urls:
+            urls.append(url)
+    if entry.get('download_url'):
+        if entry['download_url'] not in urls:
+            urls.append(entry['download_url'])
+    for template in MODEL_BASE_URLS:
+        url = template.format(repo=entry['repo'], file=source_file)
+        if url not in urls:
+            urls.append(url)
+    return urls
+
+
+def download_catalog_model(key: str, on_progress=None, timeout=60, cancel=None):
+    """按「魔搭国内源 → hf-mirror → 官方 HF」优先级下载一个模型。"""
     entry = MODEL_CATALOG[key]
     dest = model_path(key)
     dest.parent.mkdir(parents=True, exist_ok=True)
 
     errors = []
-    urls = []
-    if entry.get('download_url'):
-        urls.append(entry['download_url'])
-    for template in MODEL_BASE_URLS:
-        url = template.format(repo=entry['repo'], file=entry['file'])
-        if url not in urls:
-            urls.append(url)
+    urls = model_download_urls(key)
     for url in urls:
-        mirror = 'hf-mirror' in url
-        for use_proxy in ((False, True) if mirror else (True, False)):
+        domestic = ('modelscope.cn' in url) or ('hf-mirror' in url)
+        for use_proxy in ((False, True) if domestic else (True, False)):
+            if cancel is not None and cancel.is_set():
+                raise _DownloadCancelled()
             try:
                 _download_to(url, dest, on_progress=on_progress, timeout=timeout,
-                             use_proxy=use_proxy)
+                             use_proxy=use_proxy, cancel=cancel)
                 # 断线/限速截断会留下「看起来存在」的半个文件，必须按预期字节数校验
                 expected = entry.get('bytes') or 0
                 got = dest.stat().st_size
@@ -447,7 +651,11 @@ def download_catalog_model(key: str, on_progress=None, timeout=60):
                     dest.unlink(missing_ok=True)
                     raise IOError(f'size mismatch: got {got}, expected {expected}')
                 return dest
+            except _DownloadCancelled:
+                raise
             except Exception as exc:
+                if cancel is not None and cancel.is_set():
+                    raise _DownloadCancelled()
                 errors.append(f"{url} ({'代理' if use_proxy else '直连'}): {exc}")
     raise RuntimeError('; '.join(errors))
 
@@ -455,26 +663,39 @@ def download_catalog_model(key: str, on_progress=None, timeout=60):
 class _LocalModelSetupThread(threading.Thread):
     """后台按顺序下载缺失的本地模型，进度写进共享 dict 供 GUI 轮询。"""
 
-    def __init__(self, keys, state):
+    def __init__(self, keys, state, cancel=None):
         super().__init__(daemon=True, name='model-setup')
         self.keys = list(keys)
         self.state = state
+        self.cancel = cancel or DownloadCancellation()
 
     def run(self):
         for index, key in enumerate(self.keys):
+            if self.cancel.is_set():
+                self.state.update({'phase': 'cancelled'})
+                return
             self.state.update({
                 'phase': 'download', 'index': index, 'key': key,
                 'done': 0, 'total': MODEL_CATALOG[key]['bytes'],
             })
             try:
-                download_catalog_model(key, on_progress=self._progress)
+                download_catalog_model(
+                    key, on_progress=self._progress, cancel=self.cancel,
+                )
+            except _DownloadCancelled:
+                self.state.update({'phase': 'cancelled'})
+                return
             except Exception as exc:
-                self.state.update({'phase': 'failed', 'error': str(exc)})
+                if self.cancel.is_set():
+                    self.state.update({'phase': 'cancelled'})
+                else:
+                    self.state.update({'phase': 'failed', 'error': str(exc)})
                 return
         self.state.update({'phase': 'done', 'done': 1, 'total': 1})
 
-
     def _progress(self, done, total):
+        if self.cancel.is_set():
+            return
         self.state['done'] = done
         self.state['total'] = total or MODEL_CATALOG[self.state['key']]['bytes']
 
@@ -2226,6 +2447,7 @@ class MainWindow(QMainWindow):
         self._cancel_requested = False
         self._force_quit = False
         self._suppress_auto_save = True
+        self._syncing_local_model_controls = False
         self._button_mirrors = []
         self._dynamic_i18n_labels = []
         self._auto_save_timer = QTimer(self)
@@ -2245,8 +2467,12 @@ class MainWindow(QMainWindow):
         self._log_level_filter = 'ALL'  # 日志级别过滤默认值
         self.setup_timer()
         self.splashScreen.finish()
-        # 稍等窗口画完再检查本地模型，避免对话框压住启动画面
-        QTimer.singleShot(1200, self._check_local_models)
+        # 窗口打开时默认居中；事件循环首轮再校正一次，确保系统标题栏边框已计入外框尺寸
+        self._center_on_screen()
+        QTimer.singleShot(0, self._center_on_screen)
+
+    def _center_on_screen(self):
+        _center_widget_on_screen(self)
 
     def _load_ui_language(self):
         """从 gui_settings.yaml 加载已保存的界面语言，在任何 _() 调用之前执行"""
@@ -2828,6 +3054,7 @@ class MainWindow(QMainWindow):
         local_widgets = (
             self.adv_local_translator_label, self.local_translator_group,
             self.adv_offline_model_label, self.sakura_file,
+            self.download_offline_model_button,
             self.adv_offline_gpu_label, self.sakura_mode,
             self.adv_offline_param_label, self.param_llama,
             self.open_model_dir, self.refresh_language_models_button,
@@ -2931,6 +3158,242 @@ class MainWindow(QMainWindow):
         if self.asr_backend.currentText() != recommended:
             self.asr_backend.setCurrentText(recommended)
 
+    def _on_local_translator_changed(self, *_):
+        """本地翻译器切换时自动选到匹配的离线模型（sakura / llamacpp）。"""
+        if getattr(self, '_suppress_auto_save', False):
+            return
+        if getattr(self, '_syncing_local_model_controls', False):
+            return
+        self._match_model_to_local_translator()
+
+    def _on_offline_model_changed(self, *_):
+        """手动切换离线模型时反向同步本地翻译器（如选 sakura 模型 → sakura 翻译器）。"""
+        if getattr(self, '_suppress_auto_save', False):
+            return
+        if getattr(self, '_syncing_local_model_controls', False):
+            return
+        self._match_local_translator_to_model()
+
+    def _match_model_to_local_translator(self):
+        if not hasattr(self, 'sakura_file') or not hasattr(self, 'local_translator_group'):
+            return
+        files = [
+            self.sakura_file.itemText(index)
+            for index in range(self.sakura_file.count())
+        ]
+        target = pick_local_model_for_translator(
+            self.local_translator_group.currentText(), files,
+            current=self.sakura_file.currentText(),
+        )
+        if target and self.sakura_file.currentText() != target:
+            self._syncing_local_model_controls = True
+            try:
+                self.sakura_file.setCurrentText(target)
+            finally:
+                self._syncing_local_model_controls = False
+
+    def _match_local_translator_to_model(self, model_file=None):
+        """选中/下载离线模型后，把本地翻译器切到与之匹配的引擎。"""
+        if not hasattr(self, 'local_translator_group'):
+            return
+        if model_file is None and hasattr(self, 'sakura_file'):
+            model_file = self.sakura_file.currentText()
+        file_name = str(model_file or '').strip().lower()
+        if not file_name:
+            return
+        desired = 'sakura' if 'sakura' in file_name else 'llamacpp'
+        for index in range(self.local_translator_group.count()):
+            if desired in self.local_translator_group.itemText(index).lower():
+                if self.local_translator_group.currentIndex() != index:
+                    self._syncing_local_model_controls = True
+                    try:
+                        self.local_translator_group.setCurrentIndex(index)
+                    finally:
+                        self._syncing_local_model_controls = False
+                return
+
+    def _build_model_download_menu(self, category):
+        """生成「下载模型」按钮弹出的推荐模型列表菜单。"""
+        menu = QMenu(self)
+        for key in MODEL_DOWNLOAD_GROUPS.get(category, ()):
+            label, size_gb = MODEL_LABELS[key]
+            status = _('download_model_present_tag') if model_present(key) else ''
+            text = _(
+                'download_model_item',
+                label=label,
+                size=f'{size_gb:g}',
+                status=status,
+            )
+            action = menu.addAction(text)
+            action.setData(key)
+            action.triggered.connect(
+                lambda checked=False, model_key=key: self._choose_model_to_download(model_key)
+            )
+        return menu
+
+    def _show_model_download_menu(self, category, button=None):
+        menu = self._build_model_download_menu(category)
+        self._model_download_menu = menu
+        try:
+            if button is not None:
+                position = button.mapToGlobal(button.rect().bottomLeft())
+            else:
+                position = QtGui.QCursor.pos()
+            menu.exec_(position)
+        finally:
+            self._model_download_menu = None
+            menu.deleteLater()
+
+    def _choose_model_to_download(self, key):
+        if key not in MODEL_CATALOG:
+            return
+        if model_present(key):
+            self._emit_status(_('download_model_exists', file=MODEL_CATALOG[key]['file']))
+            self._apply_downloaded_model(key)
+            return
+        self._start_model_download(key)
+
+    def _cancel_model_download(self):
+        """用户点击进度对话框的取消按钮：立即中止下载并删除残留 .part。"""
+        if not getattr(self, '_model_download_running', False):
+            return
+        cancel = getattr(self, '_model_download_cancel', None)
+        if cancel is None or cancel.is_set():
+            return
+        cancel.cancel()
+        dialog = getattr(self, '_model_download_dialog', None)
+        if dialog is not None:
+            try:
+                dialog.setCancelButton(None)
+                dialog.setLabelText(_('download_model_cancelling'))
+            except Exception:
+                pass
+        self._emit_status(_('download_model_cancelling'))
+
+    def _start_model_download(self, key):
+        """后台下载单个推荐模型，并在对话框中显示进度条（支持中途取消）。"""
+        if key not in MODEL_CATALOG:
+            return
+        if getattr(self, '_model_download_running', False):
+            self._emit_status(_('download_model_busy'))
+            return
+        self._model_download_running = True
+        cancel = DownloadCancellation()
+        self._model_download_cancel = cancel
+        state = {}
+        thread = _LocalModelSetupThread([key], state, cancel=cancel)
+        self._model_download_thread = thread
+
+        dialog = QProgressDialog(
+            _('model_setup_downloading'), _('download_model_cancel_btn'),
+            0, 1000, self,
+        )
+        dialog.setWindowTitle(_('model_setup_title'))
+        dialog.setWindowModality(Qt.ApplicationModal)
+        dialog.setAutoClose(False)
+        dialog.setAutoReset(False)
+        dialog.setMinimumDuration(0)
+        dialog.setMinimumWidth(420)
+        dialog.setValue(0)
+        dialog.canceled.connect(self._cancel_model_download)
+        dialog.show()
+        self._model_download_dialog = dialog
+
+        timer = QTimer(self)
+        self._model_download_timer = timer
+
+        def close_dialog():
+            # QProgressDialog.close() 也会发 canceled，先断开避免把正常结束误当取消
+            try:
+                dialog.canceled.disconnect(self._cancel_model_download)
+            except (TypeError, RuntimeError):
+                pass
+            dialog.close()
+
+        def tick():
+            phase = state.get('phase')
+            if phase == 'cancelled' or (
+                phase not in ('done', 'failed') and cancel.is_set()
+            ):
+                if phase == 'cancelled':
+                    timer.stop()
+                    close_dialog()
+                    self._model_download_running = False
+                    self._model_download_timer = None
+                    self._model_download_dialog = None
+                    self._model_download_thread = None
+                    self._model_download_cancel = None
+                    self._emit_status(_(
+                        'download_model_cancelled',
+                        file=MODEL_CATALOG[key]['file'],
+                    ))
+                else:
+                    dialog.setLabelText(_('download_model_cancelling'))
+                return
+            if phase == 'done':
+                done_bytes = total_bytes = max(1, MODEL_CATALOG[key]['bytes'])
+            else:
+                total_bytes = max(1, state.get('total') or MODEL_CATALOG[key]['bytes'])
+                done_bytes = max(0, state.get('done') or 0)
+            dialog.setValue(int(min(1.0, done_bytes / total_bytes) * 1000))
+            dialog.setLabelText(_(
+                'model_setup_progress',
+                label=MODEL_LABELS[key][0],
+                percent=f'{done_bytes * 100 / total_bytes:.0f}',
+                mb=f'{done_bytes / (1024 * 1024):.0f}',
+            ))
+            if phase not in ('done', 'failed'):
+                return
+            timer.stop()
+            close_dialog()
+            self._model_download_running = False
+            self._model_download_timer = None
+            self._model_download_dialog = None
+            self._model_download_thread = None
+            self._model_download_cancel = None
+            if phase == 'done':
+                self._apply_downloaded_model(key)
+                self._emit_status(_('download_model_done', file=MODEL_CATALOG[key]['file']))
+                QMessageBox.information(self, _('model_setup_title'), _('model_setup_done'))
+            else:
+                QMessageBox.warning(
+                    self, _('model_setup_title'),
+                    _('download_model_failed', error=str(state.get('error') or '')[:500]),
+                )
+
+        timer.timeout.connect(tick)
+        thread.start()
+        timer.start(200)
+
+    def _apply_downloaded_model(self, key):
+        """下载完成后刷新下拉框、选中新模型并同步后端/翻译器，最后保存配置。"""
+        entry = MODEL_CATALOG.get(key)
+        if not entry:
+            return
+        file_name = entry['file']
+        category = next(
+            (name for name, keys in MODEL_DOWNLOAD_GROUPS.items() if key in keys),
+            None,
+        )
+        try:
+            if category == 'asr':
+                self.refresh_speech_model_lists()
+                self.asr_model_file.setCurrentText(file_name)
+                self._sync_backend_to_model()
+            elif category == 'aligner':
+                self.refresh_speech_model_lists()
+                self.aligner_file.setCurrentText(file_name)
+            elif category == 'translation':
+                self.refresh_language_model_lists()
+                self.sakura_file.setCurrentText(file_name)
+                self._match_local_translator_to_model(file_name)
+        except OSError:
+            pass
+        try:
+            self.save_config(silent=True)
+        except Exception:
+            pass
+
     def refresh_speech_model_lists(self):
         if hasattr(self, 'asr_model_file'):
             current_model = self.asr_model_file.currentText()
@@ -2957,6 +3420,8 @@ class MainWindow(QMainWindow):
                 self.asr_backend.setCurrentText(current_backend)
             elif 'qwen3-1.7b' in backends:
                 self.asr_backend.setCurrentText('qwen3-1.7b')
+        # 刷新后模型可能换了，后端必须重新对齐当前识别模型
+        self._sync_backend_to_model()
 
     def refresh_uvr_model_list(self):
         if hasattr(self, 'uvr_file'):
@@ -2971,10 +3436,16 @@ class MainWindow(QMainWindow):
         if hasattr(self, 'sakura_file'):
             current_model = self.sakura_file.currentText()
             sakura_lst = [i for i in os.listdir('llama') if i.endswith('gguf')]
-            self.sakura_file.clear()
-            self.sakura_file.addItems(sakura_lst)
-            if current_model in sakura_lst:
-                self.sakura_file.setCurrentText(current_model)
+            self._syncing_local_model_controls = True
+            try:
+                self.sakura_file.clear()
+                self.sakura_file.addItems(sakura_lst)
+                if current_model in sakura_lst:
+                    self.sakura_file.setCurrentText(current_model)
+            finally:
+                self._syncing_local_model_controls = False
+            # 刷新后若当前选择与本地翻译器不匹配（例如新出现了 sakura 模型），自动对齐
+            self._match_model_to_local_translator()
 
     def cancel_task(self):
         if not self._task_is_running():
@@ -3209,6 +3680,10 @@ class MainWindow(QMainWindow):
                     self.extra_prompt.setPlainText(prompt_content)
         except Exception:
             pass
+        try:
+            # 配置加载完成后统一校正一次：识别后端 / 本地翻译器与当前模型保持匹配
+            self._sync_backend_to_model()
+            self._match_model_to_local_translator()
         finally:
             self._suppress_auto_save = False
 
@@ -3246,190 +3721,6 @@ class MainWindow(QMainWindow):
     def on_tray_activated(self, reason):
         if reason == QSystemTrayIcon.Trigger:
             self.restore_from_tray()
-
-    # ------------------------------------------------------------------
-    # 首次使用：按显卡显存推荐并自动准备本地模型
-    # ------------------------------------------------------------------
-    def _gpu_display_name(self) -> str:
-        try:
-            creationflags = 0x08000000 if os.name == 'nt' else 0
-            result = subprocess.run(
-                ['nvidia-smi', '--query-gpu=name', '--format=csv,noheader'],
-                capture_output=True, text=True, timeout=6, creationflags=creationflags,
-            )
-            if result.returncode == 0 and result.stdout.strip():
-                return result.stdout.strip().splitlines()[0].strip()
-        except Exception:
-            pass
-        return 'GPU'
-
-    def _check_local_models(self):
-        """启动后检查：配置里没指定本地模型时，按显存给出组合并询问下载。"""
-        if getattr(self, '_model_setup_running', False):
-            return
-        if not getattr(self, 'translator_mode', None):
-            return
-
-        total, _free = _gpu_vram_mb()
-        if not total:
-            return
-
-        # 在线翻译模式不需要本地翻译模型，别拿 12 GB 的下载去打扰
-        try:
-            if self.translator_mode.currentData() != 'local':
-                return
-        except Exception:
-            pass
-
-        plan = recommend_local_models(total)
-        gpu = self._gpu_display_name()
-        vram_gb = f'{total / 1024:.0f}'
-
-        if plan is None:
-            if not getattr(self, '_model_notice_shown', False):
-                self._model_notice_shown = True
-                manual = '\n'.join(
-                    f'{MODEL_CATALOG[k]["dir"]}/{MODEL_CATALOG[k]["file"]}'
-                    for k in ('asr-haas-f16', 'aligner-q4', 'sakura-iq4xs')
-                )
-                QMessageBox.information(
-                    self, _('model_setup_title'),
-                    _('model_setup_too_small', gpu=gpu, vram=vram_gb, files=manual),
-                )
-            return
-
-        wanted = (plan['translation'], plan['asr'], plan['aligner'], plan['vad'])
-        missing = [key for key in wanted if not model_present(key)]
-
-        if not missing:
-            # 文件都在：只有当前选择指向不存在的文件时才帮忙改配置，
-            # 用户手动选过别的模型（比如 whisper）就不要动他
-            if self._current_selection_usable():
-                return
-            self._apply_model_plan(plan)
-            return
-
-        items = '\n'.join(
-            f'· {MODEL_LABELS[key][0]}　{MODEL_LABELS[key][1]} GB' for key in missing
-        )
-        answer = QMessageBox.question(
-            self, _('model_setup_title'),
-            _('model_setup_ask', gpu=gpu, vram=vram_gb, items=items,
-              size=f'{model_download_size_mb(missing):.1f}'),
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
-        )
-        if answer != QMessageBox.Yes:
-            self._emit_status(_('model_setup_later'))
-            return
-
-        self._start_model_download(missing, plan)
-
-    def _start_model_download(self, keys, plan):
-        self._model_setup_running = True
-        state = {}
-        thread = _LocalModelSetupThread(keys, state)
-
-        dialog = QProgressDialog(_('model_setup_downloading'), '', 0, 1000, self)
-        dialog.setWindowTitle(_('model_setup_title'))
-        dialog.setWindowModality(Qt.ApplicationModal)
-        dialog.setAutoClose(False)
-        dialog.setAutoReset(False)
-        dialog.setMinimumDuration(0)
-        dialog.setCancelButton(None)
-        dialog.setMinimumWidth(420)
-        dialog.show()
-
-        timer = QTimer(self)
-
-        def tick():
-            key = state.get('key')
-            total_bytes = max(1, state.get('total') or 1)
-            done_bytes = state.get('done') or 0
-            index = state.get('index') or 0
-            overall = (index + min(1.0, done_bytes / total_bytes)) / max(1, len(keys))
-            dialog.setValue(int(overall * 1000))
-            if key:
-                dialog.setLabelText(_(
-                    'model_setup_progress',
-                    label=MODEL_LABELS[key][0],
-                    percent=f'{done_bytes * 100 / total_bytes:.0f}',
-                    mb=f'{done_bytes / (1024 * 1024):.0f}',
-                ))
-
-            phase = state.get('phase')
-            if phase == 'done':
-                timer.stop()
-                dialog.close()
-                self._model_setup_running = False
-                self._apply_model_plan(plan)
-                QMessageBox.information(self, _('model_setup_title'), _('model_setup_done'))
-            elif phase == 'failed':
-                timer.stop()
-                dialog.close()
-                self._model_setup_running = False
-                QMessageBox.warning(
-                    self, _('model_setup_title'),
-                    _('model_setup_failed', error=str(state.get('error') or '')[:500]),
-                )
-
-        timer.timeout.connect(tick)
-        thread.start()
-        timer.start(300)
-
-    def _current_selection_usable(self) -> bool:
-        """界面上当前选中的三个模型文件是否真的存在。"""
-        checks = (('llama', self.sakura_file), ('crispasr', self.asr_model_file),
-                  ('crispasr', self.aligner_file))
-        for folder, combo in checks:
-            name = (combo.currentText() or '').strip()
-            if not name or not (Path(folder) / name).is_file():
-                return False
-        return True
-
-    def _apply_model_plan(self, plan):
-        """把推荐的模型写进界面与配置，刷新下拉框。"""
-        try:
-            self.sakura_file.clear()
-            self.sakura_file.addItems(sorted(
-                name for name in os.listdir('llama') if name.endswith('.gguf')
-            ))
-            self.asr_model_file.clear()
-            self.asr_model_file.addItems(_list_crispasr_models())
-            self.aligner_file.clear()
-            self.aligner_file.addItems(_list_crispasr_aligners())
-        except OSError:
-            return
-
-        self.sakura_file.setCurrentText(MODEL_CATALOG[plan['translation']]['file'])
-        self.asr_model_file.setCurrentText(MODEL_CATALOG[plan['asr']]['file'])
-        self.aligner_file.setCurrentText(MODEL_CATALOG[plan['aligner']]['file'])
-        if hasattr(self, 'asr_backend'):
-            backend = _recommended_backend_for_model(MODEL_CATALOG[plan['asr']]['file'])
-            if backend:
-                if self.asr_backend.findText(backend) < 0:
-                    self.asr_backend.addItem(backend)
-                self.asr_backend.setCurrentText(backend)
-
-        # 本地翻译器：切到 local 模式并选中 Sakura
-        try:
-            if hasattr(self, 'translator_mode'):
-                index = self.translator_mode.findData('local')
-                if index >= 0:
-                    self.translator_mode.setCurrentIndex(index)
-            if hasattr(self, 'local_translator_group'):
-                for i in range(self.local_translator_group.count()):
-                    if 'sakura' in self.local_translator_group.itemText(i).lower():
-                        self.local_translator_group.setCurrentIndex(i)
-                        break
-        except Exception:
-            pass
-
-        try:
-            self.save_config(silent=True)
-        except Exception:
-            pass
-        self._emit_status(_('model_setup_applied',
-                            translation=MODEL_CATALOG[plan['translation']]['file']))
 
     def _check_auto_shutdown(self):
         """在 GUI 线程中检查并发起系统关机。"""
@@ -3762,7 +4053,9 @@ class MainWindow(QMainWindow):
             'save_dict_button': 'dict_save_btn',
             'open_dict_dir_button': 'dict_open_dir_btn',
             'settings_asr_model_label': 'settings_asr_model_label',
+            'download_asr_model_button': 'download_model_btn',
             'settings_asr_aligner_label': 'settings_asr_aligner_label',
+            'download_aligner_model_button': 'download_model_btn',
             'settings_asr_backend_label': 'settings_asr_backend_label',
             'settings_asr_param_label': 'settings_asr_param_label',
             'open_crispasr_dir': 'settings_open_crispasr_btn',
@@ -3779,6 +4072,7 @@ class MainWindow(QMainWindow):
             'adv_online_model_label': 'adv_online_model_label',
             'adv_online_address_label': 'adv_online_address_label',
             'adv_offline_model_label': 'adv_offline_model_label',
+            'download_offline_model_button': 'download_model_btn',
             'adv_offline_gpu_label': 'adv_offline_gpu_label',
             'adv_offline_param_label': 'adv_offline_param_label',
             'open_model_dir': 'adv_open_model_btn',
@@ -4150,15 +4444,31 @@ class MainWindow(QMainWindow):
         # CrispASR Section
         self.settings_asr_model_label = BodyLabel(_("settings_asr_model_label"))
         self.settings_layout.addWidget(self.settings_asr_model_label)
+        asr_model_row = QHBoxLayout()
+        asr_model_row.setSpacing(8)
         self.asr_model_file = QComboBox()
         self.asr_model_file.addItems(_list_crispasr_models())
-        self.settings_layout.addWidget(self.asr_model_file)
+        asr_model_row.addWidget(self.asr_model_file, 1)
+        self.download_asr_model_button = QPushButton(_("download_model_btn"))
+        self.download_asr_model_button.clicked.connect(
+            lambda: self._show_model_download_menu('asr', self.download_asr_model_button)
+        )
+        asr_model_row.addWidget(self.download_asr_model_button)
+        self.settings_layout.addLayout(asr_model_row)
 
         self.settings_asr_aligner_label = BodyLabel(_("settings_asr_aligner_label"))
         self.settings_layout.addWidget(self.settings_asr_aligner_label)
+        aligner_model_row = QHBoxLayout()
+        aligner_model_row.setSpacing(8)
         self.aligner_file = QComboBox()
         self.aligner_file.addItems(_list_crispasr_aligners())
-        self.settings_layout.addWidget(self.aligner_file)
+        aligner_model_row.addWidget(self.aligner_file, 1)
+        self.download_aligner_model_button = QPushButton(_("download_model_btn"))
+        self.download_aligner_model_button.clicked.connect(
+            lambda: self._show_model_download_menu('aligner', self.download_aligner_model_button)
+        )
+        aligner_model_row.addWidget(self.download_aligner_model_button)
+        self.settings_layout.addLayout(aligner_model_row)
 
         self.settings_asr_backend_label = BodyLabel(_("settings_asr_backend_label"))
         self.settings_layout.addWidget(self.settings_asr_backend_label)
@@ -4252,10 +4562,26 @@ class MainWindow(QMainWindow):
 
         self.adv_offline_model_label = BodyLabel(_("adv_offline_model_label"))
         self.advanced_settings_layout.addWidget(self.adv_offline_model_label)
+        offline_model_row = QHBoxLayout()
+        offline_model_row.setSpacing(8)
         self.sakura_file = QComboBox()
         sakura_lst = [i for i in os.listdir('llama') if i.endswith('gguf')]
         self.sakura_file.addItems(sakura_lst)
-        self.advanced_settings_layout.addWidget(self.sakura_file)
+        offline_model_row.addWidget(self.sakura_file, 1)
+        self.download_offline_model_button = QPushButton(_("download_model_btn"))
+        self.download_offline_model_button.clicked.connect(
+            lambda: self._show_model_download_menu(
+                'translation', self.download_offline_model_button)
+        )
+        offline_model_row.addWidget(self.download_offline_model_button)
+        self.advanced_settings_layout.addLayout(offline_model_row)
+        # 本地翻译器与离线模型双向自动匹配 sakura / llamacpp
+        self.local_translator_group.currentTextChanged.connect(
+            self._on_local_translator_changed
+        )
+        self.sakura_file.currentTextChanged.connect(
+            self._on_offline_model_changed
+        )
 
         self.adv_offline_gpu_label = BodyLabel(_("adv_offline_gpu_label"))
         self.advanced_settings_layout.addWidget(self.adv_offline_gpu_label)
