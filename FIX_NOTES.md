@@ -1067,6 +1067,48 @@ crispasr: error: failed to initialise backend 'haas'
   - 安装版 EXE 校验含 `1.32 beta2` / `asr-haas-v15-f16` / `haas-ja-v1.5-f16.gguf`，内置 `firered-vad.gguf` 仍在。
   - `pr` 分支 `app.py` 与 `vt-final/app.py` 仅差 fork 品牌 4 处；`pr` 测试 22 条通过。
 
+### 1.28 本地翻译模型扩展：Hy-MT3-1.8B/7B、TranslateGemma-4B/12B（另评估 MADLAD/NLLB）
+
+- **需求**：支持并加入推荐下载：Hy-MT3-1.8B、Hy-MT3-7B、TranslateGemma-4B、TranslateGemma-12B、MADLAD-400-3B、NLLB-200-3.3B。
+- **可行性结论（实测/查证）**：
+  - **Hy-MT3-1.8B / 7B**：官方 GGUF 架构 `hunyuan-dense`，随包 `llama.cpp b10430` 已支持，直接跑
+    `llama-server`（加载 1.5~2.6 秒）。魔搭仓库 `Tencent-Hunyuan/Hy-MT3-*-GGUF`，国内源实测 35~57 MB/s。
+  - **TranslateGemma-4B / 12B**：基于 Gemma 3（arch `gemma3`），GGUF 内置模板要求 OpenAI `content` 为
+    `{type, source_lang_code, target_lang_code, text}` 结构化数组，普通字符串消息会在加载阶段报
+    `User role must provide content as an iterable...` 并退出；启动需加 `--no-jinja --chat-template gemma`。
+    另外原生上下文 8.7 万，不限制时 12B 实测占 **15,485 MiB / 16,376 MiB** 显存，16GB 卡几乎被吃满；
+    加 `-c 8192` 后降到 **10,011~10,431 MiB**（7B Hy-MT3 为 7,433 MiB）。魔搭 `42ailab/TranslateGemma-*-GGUF`。
+  - **MADLAD-400-3B（T5 encoder-decoder）与 NLLB-200-3.3B（M2M100）**：**未加入**。
+    `llama.cpp` 主线没有 M2M100/NLLB 架构（随包 llama.dll 无 `m2m100`/`mbart` 字符串，主线 `src/models`
+    只有 `t5.cpp`/`t5encoder.cpp`）；T5 编码器-解码器在 `llama-server` 里推理路径不完整（社区只支持用
+    `llama-completion` 单次 `llama-completion -p "<2xx> 原文"`），无法直接接 GalTransl 的 OpenAI chat 接口，
+    要支持需另做推理服务/改造翻译管线；为避免用户下载 2~10GB 后无法使用，不进推荐列表。
+- **改动**：
+  - `MODEL_CATALOG` 新增 4 项（均 `dir=llama`，魔搭优先、hf-mirror 兜底）：
+    - `hy-mt3-1.8b-q8`：`Hy-MT3-1.8B-Q8_0.gguf`，`Tencent-Hunyuan/Hy-MT3-1.8B-GGUF`（HF `tencent/Hy-MT3-1.8B-GGUF`），1,908,528,448 字节；
+    - `hy-mt3-7b-q4`：`Hy-MT3-7B-Q4_K_M.gguf`，`Tencent-Hunyuan/Hy-MT3-7B-GGUF`（HF `tencent/Hy-MT3-7B-GGUF`），5,145,531,232 字节；
+    - `translategemma-4b-q4`：`translategemma-4b-it-Q4_K_M.gguf`，`42ailab/TranslateGemma-4B-GGUF`，2,489,909,312 字节；
+    - `translategemma-12b-q4`：`translategemma-12b-it-Q4_K_M.gguf`，`42ailab/TranslateGemma-12B-GGUF`，7,300,793,664 字节。
+    `MODEL_LABELS` 注明「擅长中/英/日等 102 / 55 种语言」及体积；均加入 `MODEL_DOWNLOAD_GROUPS['translation']`
+    （排在 Sakura / Qwen3.5 之后）；下拉框照旧自动发现 `llama/*.gguf`，选中非 Sakura 自动切 `llamacpp`。
+  - 新增 `_command_has_option` / `_apply_model_runtime_defaults`，在 `_build_llama_server_command()` 末尾按模型家族补：
+    TranslateGemma → `--no-jinja --chat-template gemma`；Hy-MT3 / TranslateGemma → `-c 8192`；
+    用户 `param.txt` 里已写 `--chat-template`/`-c` 时不重复、不覆盖。
+  - Hy-MT3 / TranslateGemma 的提示词：GalTransl 默认 Ciallo 长提示词会让 Hy-MT3-1.8B 输出空代码块、把
+    `dst` 写成 `src` 或输出中文逗号/多余花括号；TranslateGemma-4B 在温度 0.6 偶尔把 `", "name": "` 混进 `dst`。
+    新增 `JSONL_PROMPT_TEMPLATE`、`build_jsonl_translation_prompt(target_code)`（目标语言用中文全称）、
+    `uses_jsonl_translation_prompt()`；`update_translation_config()` 在「本地 llamacpp + 该系列模型 + 提示词模式=不修改」
+    时自动写入 `gpt.change_prompt=OverwritePrompt` 与简化 JSONL 提示词（保留 `[Input]/[Glossary]/[translation_guideline]/[history_result]`
+    占位符；用户选追加/覆盖时仍尊重用户设置）。切换回 Sakura/Qwen 后自动恢复默认。
+- **验证**：
+  - 魔搭 4 个链接 Range 请求均 206、大小与 `bytes` 一致、文件头 `GGUF`；实际下载 35~57 MB/s。
+  - 用安装版 `translate.exe` + 随包 `llama-server b10430` 跑真实 4 行日译中批次（4 个模型）：
+    Hy-MT3-1.8B Q8 1.4~3.0s、Hy-MT3-7B Q4 2.0s、TranslateGemma-4B 1.7~2.7s、12B 2.6~2.8s，输出均正确且无解析警告。
+  - 温度 0.6 压力测试（简化提示词 + Ciallo system + 实际 guideline，每模型 5 次）：4 个模型全部 0/5 解析异常。
+    未用简化提示词时：Hy-MT3-1.8B Q8 曾 1/1 出现中文逗号/多余字段；TranslateGemma-4B 曾 1/5 输出污染 `dst`。
+  - `test_model_settings_sync` 27 条通过（新增 5 条：目录/来源/大小/语言数、提示词占位与目标语言、
+    TranslateGemma 启动参数、Hy-MT3 只限上下文、其他模型与用户自定义参数不被改动）；全量 172 条仅剩既有环境性失败。
+
 ## 二、下载
 
 到 [Releases](../../releases) 下载 **`VoiceTransl-v1.32-beta-win-cuda.zip`**（约 1.90 GiB）。
