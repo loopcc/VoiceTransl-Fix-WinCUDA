@@ -390,6 +390,42 @@ MODEL_CATALOG = {
         'min_vram_mb': 0,
         'download_url': 'https://hf-mirror.com/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf',
     },
+    # Hy-MT3（腾讯混元第三代多语言翻译模型，102 种语言）：llama-server 直接运行，
+    # hunyuan-dense 架构（随包 llama.cpp b10430 已支持）；1.8B 取 Q8_0 质量优先，7B 取 Q4_K_M。
+    'hy-mt3-1.8b-q8': {
+        'file': 'Hy-MT3-1.8B-Q8_0.gguf',
+        'dir': 'llama',
+        'repo': 'tencent/Hy-MT3-1.8B-GGUF',
+        'ms_repo': 'Tencent-Hunyuan/Hy-MT3-1.8B-GGUF',
+        'bytes': 1908528448,
+        'min_vram_mb': 4500,
+    },
+    'hy-mt3-7b-q4': {
+        'file': 'Hy-MT3-7B-Q4_K_M.gguf',
+        'dir': 'llama',
+        'repo': 'tencent/Hy-MT3-7B-GGUF',
+        'ms_repo': 'Tencent-Hunyuan/Hy-MT3-7B-GGUF',
+        'bytes': 5145531232,
+        'min_vram_mb': 9000,
+    },
+    # TranslateGemma（Google 基于 Gemma 3 的翻译模型，55 种语言）：GGUF 内置模板要求
+    # structured content，启动时需补 --chat-template gemma；见 _apply_model_runtime_defaults。
+    'translategemma-4b-q4': {
+        'file': 'translategemma-4b-it-Q4_K_M.gguf',
+        'dir': 'llama',
+        'repo': '42ailab/TranslateGemma-4B-GGUF',
+        'ms_repo': '42ailab/TranslateGemma-4B-GGUF',
+        'bytes': 2489909312,
+        'min_vram_mb': 6500,
+    },
+    'translategemma-12b-q4': {
+        'file': 'translategemma-12b-it-Q4_K_M.gguf',
+        'dir': 'llama',
+        'repo': '42ailab/TranslateGemma-12B-GGUF',
+        'ms_repo': '42ailab/TranslateGemma-12B-GGUF',
+        'bytes': 7300793664,
+        'min_vram_mb': 12000,
+    },
     'asr-q8': {
         'file': 'qwen3-asr-1.7b-ja-anime-q8_0.gguf',
         'dir': 'crispasr',
@@ -486,6 +522,10 @@ MODEL_LABELS = {
     'sakura-q6k': ('Sakura 14B Qwen3 v1.5 · q6k（质量最高）· 擅长日语→中文', 12.1),
     'sakura-iq4xs': ('Sakura 14B Qwen3 v1.5 · iq4xs（省显存）· 擅长日语→中文', 8.2),
     'llamacpp-qwen35-9b': ('Qwen3.5 9B 通用本地模型 · Q4_K_M · 擅长中/英/日等多语言', 5.7),
+    'hy-mt3-1.8b-q8': ('Hy-MT3-1.8B 腾讯混元翻译 · Q8_0 · 擅长中/英/日等 102 种语言', 1.9),
+    'hy-mt3-7b-q4': ('Hy-MT3-7B 腾讯混元翻译 · Q4_K_M · 擅长中/英/日等 102 种语言', 5.1),
+    'translategemma-4b-q4': ('TranslateGemma 4B 谷歌翻译模型 · Q4_K_M · 擅长中/英/日等 55 种语言', 2.5),
+    'translategemma-12b-q4': ('TranslateGemma 12B 谷歌翻译模型 · Q4_K_M · 擅长中/英/日等 55 种语言', 7.3),
     'asr-q8': ('Qwen3-ASR 1.7B 日文动画 · q8_0 · 擅长日语动画/游戏', 2.5),
     'asr-q4': ('Qwen3-ASR 1.7B 日文动画 · q4_k · 擅长日语动画/游戏', 1.5),
     'asr-qwen3-q8': ('Qwen3-ASR 1.7B 多语言 · q8_0 · 擅长 30 种语言+22 种中文方言', 2.5),
@@ -511,7 +551,15 @@ MODEL_DOWNLOAD_GROUPS = {
         'asr-q4',
     ),
     'aligner': ('aligner-f16', 'aligner-q4'),
-    'translation': ('sakura-q6k', 'sakura-iq4xs', 'llamacpp-qwen35-9b'),
+    'translation': (
+        'sakura-q6k',
+        'sakura-iq4xs',
+        'llamacpp-qwen35-9b',
+        'hy-mt3-1.8b-q8',
+        'hy-mt3-7b-q4',
+        'translategemma-4b-q4',
+        'translategemma-12b-q4',
+    ),
 }
 
 
@@ -536,6 +584,87 @@ def model_present(key: str) -> bool:
 
 def model_download_size_mb(keys) -> float:
     return sum(MODEL_CATALOG[k]['bytes'] for k in keys) / (1024 * 1024)
+
+
+# Hy-MT3 / TranslateGemma 是翻译专用指令模型：GalTransl 默认的长提示词（Ciallo 人设 +
+# 可选 name 字段等复杂格式说明）容易让它们输出空代码块、把 dst 写成 src 或追加脏字段；
+# 这里换成更直白的 JSONL 指令，保留 GalTransl 的 [Input] / [Glossary] /
+# [translation_guideline] / [history_result] 占位符。
+JSONL_PROMPT_TARGET_NAMES = {
+    'zh-cn': '简体中文',
+    'zh-tw': '繁體中文',
+    'en': '英语',
+    'ja': '日语',
+    'ko': '韩语',
+    'ru': '俄语',
+    'fr': '法语',
+}
+
+JSONL_PROMPT_TEMPLATE = """你是专业的视觉小说翻译引擎。请把下面 JSONL 中每行 JSON 的 src 翻译成__TARGET_LANG__，输出翻译后的 JSONL。
+
+严格遵守：
+1. 每行以输入中相同的 3 位锚点加竖线开头，例如 aK1|；
+2. 每行 JSON 必须包含整数 "id"（与输入相同）和字符串 "dst"（译文）；有 name 的照抄保留 name（不要把原文放进 name）；
+3. 键名只能是 id / name / dst，禁止输出 src 字段；
+4. 不要输出任何解释或 markdown 代码块标记。
+示例（仅示意格式）：xYz|{"id": 7, "dst": "译文示例"}
+JSON 语法：字段之间只能用英文半角逗号 , 和英文双引号 "；不要使用中文标点，不要多写花括号或竖线；输入没有 name 时不要输出 name 字段。
+
+<translation_guidelines>
+[translation_guideline]
+</translation_guidelines>
+<glossary>
+[Glossary]
+</glossary>
+<history_result>
+[history_result]
+</history_result>
+待翻译的 JSONL：
+[Input]
+"""
+
+
+def uses_jsonl_translation_prompt(model_file) -> bool:
+    """文件名是否是 Hy-MT3 / TranslateGemma 系列（需要简化的 JSONL 提示词）。"""
+    name = Path(str(model_file or '')).name.lower()
+    return 'hy-mt3' in name or 'translategemma' in name
+
+
+def build_jsonl_translation_prompt(target_code='zh-cn') -> str:
+    """生成 Hy-MT3 / TranslateGemma 用的 JSONL 翻译指令，目标语言写中文全称。"""
+    code = str(target_code or 'zh-cn').lower()
+    target = JSONL_PROMPT_TARGET_NAMES.get(code, str(target_code or '简体中文'))
+    return JSONL_PROMPT_TEMPLATE.replace('__TARGET_LANG__', target)
+
+
+def _command_has_option(command, names) -> bool:
+    for token in command:
+        for name in names:
+            if token == name or token.startswith(name + '='):
+                return True
+    return False
+
+
+def _apply_model_runtime_defaults(command, model_file):
+    """给特定模型家族补 llama-server 启动参数（用户参数模板里已写则不重复）。
+
+    - TranslateGemma 的 GGUF 模板要求 structured content，直接走 OpenAI chat 消息
+      会在加载阶段报 “User role must provide content as an iterable…”，需改用
+      llama.cpp 内置 gemma 模板。
+    - Hy-MT3 / TranslateGemma 原生上下文 7 万~8 万 token，不限制的话 12B 会占掉
+      近 15.5 GB 显存（16GB 卡几乎满）；翻译批次用 8192 足够。
+    """
+    name = Path(str(model_file or '')).name.lower()
+    if 'translategemma' in name and not _command_has_option(
+        command, ('--chat-template', '--chat-template-file')
+    ):
+        # 必须连 --no-jinja 一起加：只给 --chat-template gemma 时 jinja 仍启用，
+        # 模板会被当成非法 jinja，实际请求只剩 3 个 token 并一直生成到上下文上限
+        command = list(command) + ['--no-jinja', '--chat-template', 'gemma']
+    if 'hy-mt3' in name or 'translategemma' in name:
+        if not _command_has_option(command, ('-c', '--ctx-size')):
+            command = list(command) + ['-c', '8192']
+    return command
 
 
 def _model_matches_local_translator(translator, model_file):
@@ -985,6 +1114,7 @@ def _build_llama_server_command(model_file, gpu_layers, param_llama, port):
             command, ('--n-gpu-layers', '-ngl'), '--n-gpu-layers',
             str(gpu_layers).strip(),
         )
+    command = _apply_model_runtime_defaults(command, model_file)
     return command
 
 
@@ -5281,11 +5411,21 @@ class MainWorker(QObject):
         if 'common' not in cfg:
             cfg['common'] = {}
 
-        cfg['common']['gpt.change_prompt'] = mode_mapping.get(change_prompt_mode, 'no')
-
-        if change_prompt_mode != '不修改':
+        # Hy-MT3 / TranslateGemma 默认使用简化的 JSONL 提示词（仅在用户没自定义提示词时
+        # 自动接管；用户选了追加/覆盖提示词则尊重用户设置）
+        auto_jsonl_prompt = (
+            'llamacpp' in translator
+            and uses_jsonl_translation_prompt(sakura_file)
+            and change_prompt_mode == '不修改'
+        )
+        if auto_jsonl_prompt:
+            cfg['common']['gpt.change_prompt'] = 'OverwritePrompt'
+            cfg['common']['gpt.prompt_content'] = build_jsonl_translation_prompt(target_lang)
+        elif change_prompt_mode != '不修改':
+            cfg['common']['gpt.change_prompt'] = mode_mapping.get(change_prompt_mode, 'no')
             cfg['common']['gpt.prompt_content'] = extra_prompt
-        elif change_prompt_mode == '不修改':
+        else:
+            cfg['common']['gpt.change_prompt'] = 'no'
             # If mode is 'no', clear the prompt_content to use default
             if 'gpt.prompt_content' in cfg['common']:
                 del cfg['common']['gpt.prompt_content']

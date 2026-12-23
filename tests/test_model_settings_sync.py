@@ -163,6 +163,8 @@ class DownloadCatalogTests(unittest.TestCase):
     def test_modelscope_is_preferred_domestic_source(self):
         keys = (
             'sakura-q6k', 'sakura-iq4xs', 'llamacpp-qwen35-9b',
+            'hy-mt3-1.8b-q8', 'hy-mt3-7b-q4',
+            'translategemma-4b-q4', 'translategemma-12b-q4',
             'asr-q8', 'asr-q4', 'asr-qwen3-q8', 'asr-qwen3-q4',
             'asr-whisper-turbo-f16', 'asr-haas-v15-f16',
             'aligner-f16', 'aligner-q4',
@@ -219,6 +221,98 @@ class DownloadCatalogTests(unittest.TestCase):
         self.assertIn('日语→中文', app.MODEL_LABELS['sakura-q6k'][0])
         self.assertIn('多语言', app.MODEL_LABELS['llamacpp-qwen35-9b'][0])
         self.assertIn('11 种语言', app.MODEL_LABELS['aligner-f16'][0])
+
+    def test_hy_mt3_and_translategemma_are_in_recommended_translation_list(self):
+        expected = {
+            'hy-mt3-1.8b-q8': (
+                'Hy-MT3-1.8B-Q8_0.gguf', 'Tencent-Hunyuan/Hy-MT3-1.8B-GGUF',
+                'tencent/Hy-MT3-1.8B-GGUF', 1908528448, '102',
+            ),
+            'hy-mt3-7b-q4': (
+                'Hy-MT3-7B-Q4_K_M.gguf', 'Tencent-Hunyuan/Hy-MT3-7B-GGUF',
+                'tencent/Hy-MT3-7B-GGUF', 5145531232, '102',
+            ),
+            'translategemma-4b-q4': (
+                'translategemma-4b-it-Q4_K_M.gguf',
+                '42ailab/TranslateGemma-4B-GGUF',
+                '42ailab/TranslateGemma-4B-GGUF', 2489909312, '55',
+            ),
+            'translategemma-12b-q4': (
+                'translategemma-12b-it-Q4_K_M.gguf',
+                '42ailab/TranslateGemma-12B-GGUF',
+                '42ailab/TranslateGemma-12B-GGUF', 7300793664, '55',
+            ),
+        }
+        for key, (filename, ms_repo, hf_repo, size, language_count) in expected.items():
+            self.assertIn(key, app.MODEL_DOWNLOAD_GROUPS['translation'], key)
+            entry = app.MODEL_CATALOG[key]
+            self.assertEqual(entry['file'], filename, key)
+            self.assertEqual(entry['dir'], 'llama', key)
+            self.assertEqual(entry['ms_repo'], ms_repo, key)
+            self.assertEqual(entry['repo'], hf_repo, key)
+            self.assertEqual(entry['bytes'], size, key)
+            label, size_gb = app.MODEL_LABELS[key]
+            self.assertIn(language_count + ' 种语言', label, key)
+            self.assertGreater(size_gb, 0, key)
+            urls = app.model_download_urls(key)
+            self.assertTrue(urls[0].startswith('https://www.modelscope.cn/models/'), key)
+            self.assertTrue(urls[0].endswith(filename), key)
+
+    def test_translation_model_prompt_is_jsonl_and_keeps_galtransl_placeholders(self):
+        prompt = app.build_jsonl_translation_prompt('zh-cn')
+        self.assertIn('简体中文', prompt)
+        self.assertNotIn('__TARGET_LANG__', prompt)
+        self.assertNotIn('<input>', prompt)
+        self.assertIn('禁止输出 src 字段', prompt)
+        self.assertIn('英文半角逗号', prompt)
+        for placeholder in ('[Input]', '[Glossary]', '[translation_guideline]',
+                            '[history_result]'):
+            self.assertIn(placeholder, prompt)
+        english = app.build_jsonl_translation_prompt('en')
+        self.assertIn('英语', english)
+        self.assertNotIn('简体中文', english)
+        self.assertTrue(app.uses_jsonl_translation_prompt('Hy-MT3-1.8B-Q8_0.gguf'))
+        self.assertTrue(app.uses_jsonl_translation_prompt('Hy-MT3-7B-Q4_K_M.gguf'))
+        self.assertTrue(app.uses_jsonl_translation_prompt('translategemma-4b-it-Q4_K_M.gguf'))
+        self.assertTrue(app.uses_jsonl_translation_prompt('translategemma-12b-it-Q4_K_M.gguf'))
+        self.assertFalse(app.uses_jsonl_translation_prompt('sakura-14b-qwen3-v1.5-q6k.gguf'))
+        self.assertFalse(app.uses_jsonl_translation_prompt('Qwen3.5-9B-Q4_K_M.gguf'))
+
+    def test_translategemma_runtime_args_add_gemma_template_and_ctx_cap(self):
+        cmd = app._apply_model_runtime_defaults(
+            ['llama-server', '-m', 'model.gguf', '--port', '8989'],
+            'translategemma-4b-it-Q4_K_M.gguf',
+        )
+        self.assertIn('--no-jinja', cmd)
+        idx = cmd.index('--chat-template')
+        self.assertEqual(cmd[idx + 1], 'gemma')
+        idx = cmd.index('-c')
+        self.assertEqual(cmd[idx + 1], '8192')
+
+    def test_hy_mt3_runtime_args_only_cap_context(self):
+        base = ['llama-server', '-m', 'model.gguf', '--port', '8989']
+        cmd = app._apply_model_runtime_defaults(base, 'Hy-MT3-7B-Q4_K_M.gguf')
+        self.assertNotIn('--chat-template', cmd)
+        self.assertNotIn('--no-jinja', cmd)
+        idx = cmd.index('-c')
+        self.assertEqual(cmd[idx + 1], '8192')
+
+    def test_other_models_and_user_overrides_are_not_touched(self):
+        base = ['llama-server', '-m', 'model.gguf', '--port', '8989']
+        self.assertEqual(
+            app._apply_model_runtime_defaults(list(base), 'sakura-14b-qwen3-v1.5-q6k.gguf'),
+            base,
+        )
+        self.assertEqual(
+            app._apply_model_runtime_defaults(list(base), 'Qwen3.5-9B-Q4_K_M.gguf'),
+            base,
+        )
+        custom = ['llama-server', '-m', 'model.gguf', '--port', '8989',
+                  '--chat-template', 'chatml', '-c', '4096']
+        self.assertEqual(
+            app._apply_model_runtime_defaults(list(custom), 'translategemma-12b-it-Q4_K_M.gguf'),
+            custom,
+        )
 
     def test_haas_v15_is_in_recommended_asr_list(self):
         self.assertIn('asr-haas-v15-f16', app.MODEL_DOWNLOAD_GROUPS['asr'])
