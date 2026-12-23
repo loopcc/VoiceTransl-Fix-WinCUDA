@@ -1109,6 +1109,32 @@ crispasr: error: failed to initialise backend 'haas'
   - `test_model_settings_sync` 27 条通过（新增 5 条：目录/来源/大小/语言数、提示词占位与目标语言、
     TranslateGemma 启动参数、Hy-MT3 只限上下文、其他模型与用户自定义参数不被改动）；全量 172 条仅剩既有环境性失败。
 
+### 1.29 v1.32 beta3：打包上传 beta3 发行 + 本地翻译模型扩展
+
+- **需求**：把最新源码（含 12-23 的 Hy-MT3 / TranslateGemma 翻译模型支持）打包上传到
+  `loopcc/VoiceTransl-Fix-WinCUDA`，新版本取名 beta3。
+- **改动**：
+  - 版本号：`APP_VERSION = '1.32 beta3'`（窗口标题 `VoiceTransl 1.32 beta3`），同步 `tests/test_encoding_resilience.py`
+    期望、`vt-final/README.md` 当前版本、`.github/workflows/build.yaml` 默认 tag `v1.32-beta3`。
+  - 打包：`dist_v31`（PyInstaller `app.spec`，先 `--clean --noconfirm`；补入 `firered-vad.gguf` 到
+    `_internal/crispasr/cache/`）→
+    `archive/release-1.32-beta3/VoiceTransl-v1.32-beta3-win-cuda.zip`
+    （2,030,742,580 字节 / 1.891 GiB；SHA256
+    `5c3a46eccb38826fbcc8c6463860d1a88c57e876e7952977287b285039557520`；`zipfile.testzip()` 无坏块，
+    含 `VoiceTransl.exe`、`firered-vad.gguf`）。
+  - GitHub release：tag `v1.32-beta3`、名称 `VoiceTransl 1.32 beta3`、上传唯一资产
+    `VoiceTransl-v1.32-beta3-win-cuda.zip` 并发布；说明列明相对 beta2 的新增（4 个翻译模型、自动启动参数、
+    简化 JSONL 提示词、不包含 MADLAD/NLLB 的原因）。
+  - 本机 `E://Program//VoiceTransl-v1.31-fix` 覆盖为 `dist_v31`（先备份再恢复 `gui_settings.yaml`、
+    `project/config.yaml`、字典、`param.txt`、`.env`，模型文件保留）。
+- **验证**：
+  - `tests/test_encoding_resilience.py` 版本断言与 `test_model_settings_sync` 27 条通过；全量 172 条仅剩
+    既有环境性失败（crispasr 源码树缺二进制/模型、headless skill、缺 tkinter）。
+  - `dist_v31` EXE 内校验含 `1.32 beta3`、`hy-mt3-1.8b-q8`、`translategemma-12b-q4`、
+    `JSONL_PROMPT_TEMPLATE`、`--no-jinja`；zip 校验无坏块。
+  - 安装版更新后 EXE 校验含 `1.32 beta3`，离屏启动 4 秒内无崩溃；安装目录配置/模型保留。
+  - GitHub 资产上传后校验 `state=uploaded`、大小与本地一致、digest 与 SHA256 一致。
+
 ## 二、下载
 
 到 [Releases](../../releases) 下载 **`VoiceTransl-v1.32-beta-win-cuda.zip`**（约 1.90 GiB）。
