@@ -11,7 +11,7 @@ import shlex
 import socket
 import tempfile
 
-APP_VERSION = '1.32 beta2'
+APP_VERSION = '1.32 beta3'
 REPO_URL = 'https://github.com/loopcc/VoiceTransl-Fix-WinCUDA'
 
 # 单实例运行：默认同一安装目录只允许一个 VoiceTransl 进程；gui_settings.yaml 里
