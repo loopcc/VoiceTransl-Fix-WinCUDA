@@ -14,6 +14,22 @@
 
 VoiceTransl is an all-in-one, offline AI application for generating and translating video subtitles on Windows. It provides a complete workflow for translators, including video downloading, audio extraction, transcription and timing, subtitle translation, video rendering, and subtitle summarization. This project is based on [GalTransl](https://github.com/xd2333/GalTransl) and is licensed under the GPLv3.
 
+## 🔬 Local model benchmark: ASR × translation combinations (2026-12-23)
+
+Measured on an RTX 4080 SUPER 16 GB with the stock **v1.32 beta3** build: a Japanese song with a 70-line JP/CN LRC reference, and a 23:36 Japanese dialogue video (no reference subtitles). Full methodology, tables and examples: **[MODEL_EVAL.md](MODEL_EVAL.md)**.
+
+| Scenario | Best ASR | Best translator | Recommended combination |
+| --- | --- | --- | --- |
+| Singing | Whisper-large-v3-turbo-F16 (CER 12.1%; Haas-v1.5 13.1%) | Sakura-14B-Qwen3-v1.5 q6k / iq4xs | **Whisper + Sakura** |
+| Dialogue | Haas-ja-v1.5-f16 (avg CER to other models 12.3% vs. Whisper 14.4%) | Sakura-14B-Qwen3-v1.5 q6k / iq4xs | **Default combination** |
+
+- Translator ranking is the same in both scenarios: **Sakura q6k ≈ iq4xs > Hy-MT3-7B (slightly literal) > TranslateGemma-12B ≈ Qwen3.5-9B (more mistranslations)**.
+- On dialogue, Whisper drops short replies ("うん"), merges lines and emits repeated "ん" during silence; Qwen3-ASR splits words mid-token and produces longer subtitle durations.
+- Example (song): `情けない本当にな` → reference "这样的自己真是丢人" → Sakura "真是丢人啊" (Qwen3.5-9B mistranslates it as "真是可怜").
+- Example (dialogue): `今日も学校に行かないつもりですか?` → "今天也不打算去学校吗？"; `ちょっとお坊ちゃん。` → "喂，少爷。" (Qwen3.5-9B: "稍微听话点，小和尚").
+
+---
+
 ## Features
 
 - Supports multiple translation models, including online models through any OpenAI-compatible API and local models through Sakura, GalTransl, Ollama, and llama.cpp.
