@@ -1756,6 +1756,38 @@ foreach ($d in 'llama','crispasr') {
 
 ---
 
+### 1.43 faster-whisper 改动上线：重打 beta4 包替换资产 + 推 fork/tag + PR #64 补交
+
+- **需求**（2026-12-26 19:07）：把新修改（faster-whisper 听写引擎）与删除（旧 whisper.cpp ggml 路径）的代码上传；
+  版本仍用 `1.32 beta4`；补充功能/删除/更新描述与测试结果；PR 也补充提交，原作者没有 faster-whisper 支持，注意与上游源码兼容。
+- **精简与打包**：
+  - `fw_asr.py`：新增 `_ensure_av_stub()`（worker 只喂 numpy，不调用 PyAV 解码；排除 av 后 import 期用占位模块兜底）；
+    `fw_asr.spec` excludes 增加 `av`/`pydantic_core`，并在 Analysis 后过滤 `onnxruntime-directml` 残留的 `DirectML.dll`；
+    运行包 294 MB → **194 MB**（压缩后约 83 MB）。
+  - 重新构建 `fw_asr` 与主程序 `dist_fw3`（3.6 GB），补入 `_internal\crispasr\cache\firered-vad.gguf`（2,357,952 字节）。
+  - 发行包 `VoiceTransl-v1.32-beta4-win-cuda.zip`：4,965 个条目、**2,119,153,242 字节**、
+    SHA256 `298c24e19ca74da1d5100c888ffc2c6bd97e8048808b8aacb2d8a2de270daea2`（旧包 2,035,807,791 字节改名为
+    `...-20261226-1456.zip.bak` 留档）；小于 GitHub 单资产 2 GiB（2,147,483,648）上限（余量约 28 MB）。
+  - Release 498135100：删除旧资产 944989069 → 上传新包（同名 `VoiceTransl-v1.32-beta4-win-cuda.zip`）；
+    release 正文与 `release_notes.md` 追加「2026-12-26 晚追加（版本仍为 1.32 beta4）」段：新增 2 个 CT2 模型与下载项、
+    下线旧 whisper ggml、实测数据（turbo 3107 条/185.8s/86.2%、large-v3 14.3x 对照 Haas 916 条/15%）、测试结果与新包校验值。
+- **代码推送**：
+  - `vt-final` 先 rebase 到 `origin/main`（用户 15:00/16:42 在 GitHub 上改过 README 两处，保留其改动并在 README 主要改动
+    新增第 12 条、特色列表更新 faster-whisper）；提交序列 `107e036`（新增引擎）→ `9dce521`（下线旧 whisper）→
+    `a2bbd6e`（精简包体）→ `1acf933`（README）；`git push origin main` 成功；`v1.32-beta4` tag 强制更新到 `1acf933` 并推送。
+- **PR #64 补交**（`E://workspace//VoiceTransl//pr` 分支 `feat/1.32-beta`）：
+  - 从 `vt-final` 同步 `app.py`（按基线差异还原 fork 专属 6 处：去掉 `APP_VERSION`/`REPO_URL`/`_window_title_base`，
+    窗口标题与 `btn_wiki` 链接恢复上游写法）、`app.spec`、`requirements.txt`（+faster-whisper）、新增 `fw_asr.py`/`fw_asr.spec`/
+    `tests/test_faster_whisper.py`、更新 `tests/test_model_settings_sync.py` 与 `tests/test_encoding_resilience.py`（保留上游版，仅去掉 fork 专属的窗口标题版本测试）；
+    与 `vt-final` 的 app.py 差异经 diff 确认只剩上述 6 处 fork 专属行。
+  - 提交 `afdbf86 feat: 新增 faster-whisper(CTranslate2) 听写引擎，下线重复的 whisper.cpp ggml 路径` 并推送
+    `origin feat/1.32-beta`；PR #64 仍 OPEN，正文顶部新增「2026-12-26 晚更新」段（新增/删除/上游兼容性/实测/测试），
+    并把旧描述里后端自动切换的 `whisper` 示例改为 `faster-whisper`。
+  - PR 分支测试：`python -m unittest discover -s tests` 共 198 项，仅剩仓库既有环境性失败 5 项
+    （`test_crispasr_workflow` 3 error + 1 failure、`test_utils` 缺 tkinter/turtle），无新增失败。
+- **安装版说明**：用户 18:59 起正在跑 MIRD-268 翻译任务，`VoiceTransl.exe` 被占用，未在任务运行中覆盖安装目录；
+  安装目录当前是 18:57 部署的 `dist_fw2`（功能与最终版一致，仅 `fw_asr` 为 294 MB 旧包体），待任务结束/关闭程序后可再同步 `dist_fw3`。
+
 ## 五、自己构建
 
 ```bash
