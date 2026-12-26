@@ -47,7 +47,7 @@ RTX 4080 SUPER 16 GB + **v1.32 beta3 安装版原样参数** 实跑：一首带�
 | 场景 | 最准听写模型 | 最准翻译模型 | 推荐组合 |
 | --- | --- | --- | --- |
 | 对白 / 语音 | Haas-ja-v1.5-f16（到其它模型平均 CER 12.3%，Whisper 14.4%） | Sakura-14B-Qwen3-v1.5 q6k / iq4xs | **Haas + Sakura** |
-| 歌曲 / 演唱 | Whisper-large-v3-turbo-F16（CER 12.1%，Haas-v1.5 13.1%） | Sakura-14B-Qwen3-v1.5 q6k / iq4xs | **Whisper + Sakura** |
+| 综艺 / 演唱 | Whisper-large-v3-turbo-F16（CER 12.1%，Haas-v1.5 13.1%） | Sakura-14B-Qwen3-v1.5 q6k / iq4xs | **Whisper + Sakura** |
 
 
 - 翻译模型两场景排序一致：**Sakura q6k ≈ iq4xs（最准、最自然）> Hy-MT3-7B（略直译）> TranslateGemma-12B ≈ Qwen3.5-9B（错译偏多）**；显存紧张选 iq4xs。
