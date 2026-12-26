@@ -126,6 +126,50 @@ def _default_max_chars(language: str) -> int:
     return 48 if language in ('ja', 'zh', 'ko', 'yue') else 96
 
 
+def _ensure_av_stub() -> None:
+    """worker 直接喂 numpy 波形，用不到 PyAV 解码；打包时排除了 av（省 ~77 MB）。
+
+    faster_whisper 在 import 时会 `import av`（仅 decode_audio 函数内部使用），
+    这里在 av 缺失时塞一个最小占位模块，保证 import 通过。"""
+    try:
+        import av  # noqa: F401
+        return
+    except Exception:
+        pass
+    import types
+
+    stub = types.ModuleType('av')
+
+    class AvError(Exception):
+        pass
+
+    stub.AvError = AvError
+    stub.error = types.SimpleNamespace(InvalidDataError=AvError)
+    sys.modules['av'] = stub
+
+
+def _ensure_av_stub() -> None:
+    """worker 直接喂 numpy 波形，用不到 PyAV 解码；打包时排除了 av（省 ~77 MB）。
+
+    faster_whisper 在 import 时会 `import av`（仅 decode_audio 函数内部使用），
+    这里在 av 缺失时塞一个最小占位模块，保证 import 通过。"""
+    try:
+        import av  # noqa: F401
+        return
+    except Exception:
+        pass
+    import types
+
+    stub = types.ModuleType('av')
+
+    class AvError(Exception):
+        pass
+
+    stub.AvError = AvError
+    stub.error = types.SimpleNamespace(InvalidDataError=AvError)
+    sys.modules['av'] = stub
+
+
 def _load_model(model_dir: str, device: str, compute_type: str):
     from faster_whisper import WhisperModel
 
@@ -171,6 +215,8 @@ def main(argv=None) -> int:
     args = _build_parser().parse_args(argv)
     _setup_dll_paths()
 
+    _ensure_av_stub()
+    _ensure_av_stub()
     model_dir = Path(args.model)
     if not (model_dir / 'model.bin').is_file():
         print(f'fw_asr: 模型目录缺少 model.bin: {model_dir}', file=sys.stderr, flush=True)

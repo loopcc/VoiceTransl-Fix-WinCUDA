@@ -16,11 +16,17 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['PyQt-Fluent-Widgets', 'PyQt5', 'torch', 'torchaudio', 'PIL',
-              'pandas', 'scipy', 'numba', 'llvmlite', 'matplotlib', 'pydantic', 'hf_xet'],
+    excludes=['PyQt-Fluent-Widgets', 'PyQt5', 'torch', 'torchaudio', 'PIL', 'av', 'av',
+              'pandas', 'scipy', 'numba', 'llvmlite', 'matplotlib', 'pydantic', 'pydantic_core', 'hf_xet'],
     noarchive=False,
     optimize=0,
 )
+# onnxruntime-directml 残留的 DirectML.dll（18 MB）不参与推理，去掉省体积
+a.binaries = [b for b in a.binaries if 'directml' not in b[0].lower()]
+
+# onnxruntime-directml 残留的 DirectML.dll（18 MB）不参与推理，去掉省体积
+a.binaries = [b for b in a.binaries if 'directml' not in b[0].lower()]
+
 pyz = PYZ(a.pure)
 
 exe = EXE(
