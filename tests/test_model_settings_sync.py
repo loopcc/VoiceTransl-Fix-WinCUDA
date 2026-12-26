@@ -193,7 +193,7 @@ class DownloadCatalogTests(unittest.TestCase):
             'hy-mt3-1.8b-q8', 'hy-mt3-7b-q4',
             'translategemma-4b-q4', 'translategemma-12b-q4',
             'asr-q8', 'asr-q4', 'asr-qwen3-q8', 'asr-qwen3-q4',
-            'asr-whisper-turbo-f16', 'asr-haas-v15-f16',
+            'asr-haas-v15-f16',
             'aligner-f16', 'aligner-q4',
         )
         for key in keys:
@@ -210,39 +210,18 @@ class DownloadCatalogTests(unittest.TestCase):
         self.assertTrue(haas_urls[0].startswith('https://hf-mirror.com/'))
 
     def test_multilingual_asr_models_are_in_recommended_list(self):
-        self.assertIn('asr-whisper-turbo-f16', app.MODEL_DOWNLOAD_GROUPS['asr'])
         self.assertIn('asr-qwen3-q4', app.MODEL_DOWNLOAD_GROUPS['asr'])
         self.assertIn('asr-qwen3-q8', app.MODEL_DOWNLOAD_GROUPS['asr'])
-
-        whisper = app.MODEL_CATALOG['asr-whisper-turbo-f16']
-        self.assertEqual(whisper['file'], 'whisper-large-v3-turbo-F16.gguf')
-        self.assertEqual(whisper['url_file'], 'ggml-large-v3-turbo.bin')
-        self.assertEqual(whisper['ms_repo'], 'mysteriov/whisper.cpp')
-        self.assertEqual(whisper['repo'], 'ggerganov/whisper.cpp')
-        self.assertEqual(whisper['bytes'], 1624555275)
-        self.assertEqual(
-            app._recommended_backend_for_model(whisper['file']), 'whisper',
-        )
-
-        qwen4 = app.MODEL_CATALOG['asr-qwen3-q4']
-        qwen8 = app.MODEL_CATALOG['asr-qwen3-q8']
-        self.assertEqual(qwen4['file'], 'qwen3-asr-1.7b-q4_k.gguf')
-        self.assertEqual(qwen8['file'], 'qwen3-asr-1.7b-q8_0.gguf')
-        self.assertEqual(qwen4['ms_repo'], 'mysteriov/qwen3-asr-1.7b-GGUF')
-        self.assertEqual(qwen4['bytes'], 1490915200)
-        self.assertEqual(qwen8['bytes'], 2506723200)
-        self.assertEqual(
-            app._recommended_backend_for_model(qwen4['file']), 'qwen3-1.7b',
-        )
-        self.assertEqual(
-            app._recommended_backend_for_model(qwen8['file']), 'qwen3-1.7b',
-        )
+        # 旧 whisper.cpp ggml 版已下线（由同权重、更快的 faster-whisper 取代）
+        self.assertNotIn('asr-whisper-turbo-f16', app.MODEL_CATALOG)
+        self.assertNotIn('asr-whisper-turbo-f16', app.MODEL_DOWNLOAD_GROUPS['asr'])
+        self.assertIsNone(app._recommended_backend_for_model('whisper-large-v3-turbo-F16.gguf'))
 
     def test_recommended_labels_note_language_specialty(self):
         haas = app.MODEL_LABELS['asr-haas-f16'][0]
         self.assertIn('日语专家', haas)
         self.assertNotIn('日文专用', haas)
-        self.assertIn('99', app.MODEL_LABELS['asr-whisper-turbo-f16'][0])
+        self.assertNotIn('asr-whisper-turbo-f16', app.MODEL_LABELS)
         self.assertIn('30 种语言', app.MODEL_LABELS['asr-qwen3-q4'][0])
         self.assertIn('日语动画', app.MODEL_LABELS['asr-q8'][0])
         self.assertIn('日语→中文', app.MODEL_LABELS['sakura-q6k'][0])

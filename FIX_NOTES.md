@@ -1735,6 +1735,27 @@ foreach ($d in 'llama','crispasr') {
 
 ---
 
+### 1.42 下线旧 whisper.cpp ggml 听写路径（由同权重、更快的 faster-whisper 取代）
+
+- **发布状态**：仅本地 + 安装版（已部署），未推线上。
+- **需求**（2026-12-26 18:52）：用户确认 faster-whisper 与旧 whisper.cpp ggml 精度一致后，要求删掉重复的旧方案。
+- **依据**：两者权重完全相同（turbo / large-v3 同一份 OpenAI 权重）；MIRD-268 全片实测 CT2 turbo 3107 条 / 86.2% 覆盖 /
+  185.8s，旧 whisper.cpp turbo 5490 条 / 85.5% / 257s（多出的条目主要是重复与碎片），且旧 ggml-large-v3 慢到不可用。
+- **改动**：
+  - `app.py`：`MODEL_CATALOG` 删除 `asr-whisper-turbo-f16`（含注释）、`MODEL_LABELS` 与 `MODEL_DOWNLOAD_GROUPS['asr']`
+    同步删除；`_recommended_backend_for_model()` 去掉 `if 'whisper' in name: return 'whisper'` 分支
+    （旧 ggml whisper 文件即使残留也不会再被自动选成 whisper 后端）。
+  - 安装版：删除 `_internal\crispasr\whisper-large-v3-F16.gguf`（3.10 GB）与 `whisper-large-v3-turbo-F16.gguf`（1.62 GB），
+    释放 4.7 GB；`crispasr.exe` 与 `whisper.dll` 保留（属 crispasr 发行体，其他后端不依赖它，删文件无副作用）。
+  - 保留：Haas-ja v1.0/v1.5、Qwen3-ASR、强制对齐器、crispasr 其余后端与参数模板；faster-whisper 两个模型不变。
+  - 测试：`tests/test_model_settings_sync.py` 移除/改写 whisper ggml 断言，改为断言该条目已不在目录/分组/标签中，
+    且 `_recommended_backend_for_model('whisper-large-v3-turbo-F16.gguf')` 返回 None。
+- **验证**：单测 208 项仅剩既有 6 项环境性失败；重新打包 `dist_fw2`（3.7 GB）并 robocopy 覆盖安装版，
+  `VoiceTransl.exe` 与构建产物 SHA256 一致；安装版 `crispasr\*.gguf` 已无 whisper 旧模型，其余模型齐全；
+  `gui_settings.yaml` 仍为 `faster-whisper-large-v3-turbo` / `faster-whisper`。
+
+---
+
 ## 五、自己构建
 
 ```bash
