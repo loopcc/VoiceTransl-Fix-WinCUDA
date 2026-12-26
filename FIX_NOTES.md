@@ -1135,6 +1135,401 @@ crispasr: error: failed to initialise backend 'haas'
   - 安装版更新后 EXE 校验含 `1.32 beta3`，离屏启动 4 秒内无崩溃；安装目录配置/模型保留。
   - GitHub 资产上传后校验 `state=uploaded`、大小与本地一致、digest 与 SHA256 一致。
 
+### 1.30 字幕输出新增「以目标语言命名字幕文件」开关（默认仍为 `.tg.srt`）+ 程序落地路径改为 `E:\Program\VoiceTransl`
+
+- **来源**：WorkBuddy 文档「修改翻译文件命名规则和目标路径」
+  <https://workbuddy.link/p/tClJuCdOPtUeYWAiWgTxSV?shareId=82405568-5c5c-461e-9059-a6de964bc13b&ext2=copy_link>
+- **发布状态**：暂不更新到线上（与 1.31 一起累计，等后续改动齐了再统一推送/发版）。
+- **现象 / 需求**：
+  - 译文原固定输出 `<名>.tg.srt`，多语种并存会互相覆盖。先改过一版强制 `<名>.tg_zh.srt`（`.tg_<语言>`），
+    用户觉得太丑；最终要求改为截图红框位置的选项：不勾选保持 `<名>.tg.srt`，勾选后落地名变成
+    `<名>.zh.srt`（按目标语言代号），开关文案「以目标语言命名字幕文件」，鼠标悬停显示对应当前选择的示例名。
+  - 本机安装版目录迁移到 `E:\Program\VoiceTransl\`，旧目录只剩 `_internal\project` 残留；安装版配置与文档
+    路径同步更新。
+- **根因 / 约束**：
+  - 译文后缀原本写死在 `_generate_output_impl()` 与 `_merge_segment_translations()` 中，且翻译线程没有拿到
+    `target_lang`；需要把「目标语言」和「是否按语言命名」两个状态一起传进翻译池与分段合并。
+  - 新建开关放在「输入输出」页输出选项两列网格的右列第二行，与「允许同时运行多个实例（多开）」同行右侧；
+    该行较短，需避免换行/重叠。
+- **改动**：
+  - `app.py`：`TARGET_LANG_FILE_CODES`（`zh-cn→zh`、`zh-tw→zh-tw`、`en/ja/ko/ru/fr` 原样）、
+    `target_lang_file_code()`、`translated_suffix(target_lang='zh-cn', file_type='.srt', use_target_lang=False)`：
+    未开启返回 `.tg.srt` / `.tg.lrc`，开启后返回 `.zh.srt` / `.zh-tw.lrc` 等。
+  - `ConcurrentTranslationPool` 新增类变量 `target_lang`、`name_by_target_lang`，由 `MainWorker.run()` 启动翻译池前
+    从界面同步；`_translate_one_impl()` 传给 `_generate_output_impl()`；`_merge_segment_translations()` 新增
+    `target_lang`、`name_by_target_lang` 可选参数（默认 `zh-cn` / `False` 兼容旧调用），单文件/分段/双语 combine
+    右侧文件统一走 `translated_suffix()`；原文 `.srt`、原 LRC `.orig.lrc`、`.combine.*` 名称不变。
+  - 界面：新增 `name_by_target_lang_checkbox`（`QCheckBox`），文案三语 key
+    `io_name_by_target_lang_label`（zh「以目标语言命名字幕文件」/ en / ja）与 `io_name_by_target_lang_tip`
+    （zh「当前命名状态：{example}」/ en / ja）；与 `allow_multi_instance_checkbox` 放入同一 `QHBoxLayout`（中间 stretch）。
+    `_update_naming_tooltip()` 跟随勾选、`target_lang` 与 `output_type_combo` 变化刷新 tooltip：未勾选
+    `当前命名状态：xxx.tg.srt`，勾选 `当前命名状态：xxx.zh.srt`，切繁中 `当前命名状态：xxx.zh-tw.srt`，切 LRC `当前命名状态：xxx.zh-tw.lrc`。
+  - 配置：`gui_settings.yaml` 新增 `name_by_target_lang`（默认 `false`），`save_config()/load_config()` 读写；
+    安装版 `_internal\gui_settings.yaml` 的 `output_dir` 改为 `E:\Program\VoiceTransl\_internal\project\cache`。
+  - `SKILL.md` 示例命名同步回默认 `source.tg.srt` / `source.tg.lrc`；根 README 构建/部署/速查路径改为新安装目录。
+- **证据 / 验证**：
+  - `test_translated_filenames_include_target_language_code`：默认 `input.tg.srt`；勾选 `zh-cn → input.zh.srt`；
+    双语 LRC 默认 `input.tg.lrc`、勾选 `en → input.en.lrc`；分段合并默认 `final.tg.srt`、勾选 `ja → final.ja.srt`；
+    `zh-cn/zh-tw/ja` 代号映射断言通过。
+  - `test_issue_regressions` + `test_translation_integration` 18 条通过；全量 173 条仅剩既有环境性失败
+    （crispasr 源码树缺二进制/模型、headless skill、缺 tkinter）。
+  - 离屏 Qt 960 宽实测：新开关 x=665..877（宽 212），多开 x=386..649（宽 263），间距 16px 不重叠；tooltip 依次
+    `当前命名状态：xxx.tg.srt` → `当前命名状态：xxx.zh.srt` → `当前命名状态：xxx.zh-tw.srt` → `当前命名状态：xxx.zh-tw.lrc`。
+  - `PyInstaller --clean --noconfirm app.spec --distpath dist_naming` 构建后，`robocopy /E /XD cache project
+    /XF gui_settings.yaml` 覆盖 `E:\Program\VoiceTransl`；部署 EXE 与产物 SHA256 均为
+    `f3a36fd88a177ec240c1869d7dd49fdcc4e7ae32187e882382d7d02b44ecc2c1`，归档 `app` 已含
+    `name_by_target_lang` / `_update_naming_tooltip` / `io_name_by_target_lang_label`；模型与配置保留。
+- **补充（19:43，对齐与文案）**：
+  - 问题：右列两行原来各是独立 `QHBoxLayout` + stretch 靠右，长文案不同导致「点关闭时最小化到托盘」与
+    「以目标语言命名字幕文件」的复选框框体左边缘差十几像素（截图红框处）。
+  - 改动：右列改为嵌套 `QGridLayout`，`auto_shutdown`/`allow_multi` 放 col 0，`close_to_tray`/`name_by_target_lang`
+    放 col 2（中间 stretch），两复选框同列左对齐；tooltip 文案「示例」改为「当前命名状态」
+    （zh「当前命名状态：{example}」/ en「Current naming status: {example}」/ ja「現在の命名状態：{example}」）。
+  - 验证：离屏 960 宽实测 `close_to_tray_checkbox` 与 `name_by_target_lang_checkbox` 均 x=665、w=212、h=23
+    （y 分别 594/625）；tooltip 实测依次 `当前命名状态：xxx.tg.srt` → `当前命名状态：xxx.zh.srt` →
+    `当前命名状态：xxx.zh-tw.srt` → `当前命名状态：xxx.zh-tw.lrc`。`test_issue_regressions` +
+    `test_model_settings_sync` 41 条通过。重新打包 `dist_alignopt` 覆盖 `E:\Program\VoiceTransl`，
+    部署 EXE 与产物 SHA256 均为 `09c5d94348c97189854f621285b81e189949a4c92c449c17cf1d26f0ea4d7426`，
+    归档 `app` 已含 `right_grid` / `_update_naming_tooltip`。
+
+### 1.31 支持 Sakura-14B-Qwen3 v2.0beta1（修复旧请求格式导致的输出 BUG）
+
+- **发布状态**：暂不更新到线上（12-24 改动累计中，等后续一起统一推送/发版）。
+- **现象**：把 `sakura-14b-qwen3-v2.0beta1-q6k.gguf` 放进 `llama/` 并在界面选「sakura（日语本地模型）」翻译后，
+  日志疯狂刷 `错误的输出：翻译结果行数 与 原文行数 不一致`、反复「单句循环重试 / 拆分重试 / 重置会话」，速度极慢，
+  且成片出现 `(Failed)原文`；有的批次直接输出上一批译文（复读）。
+  - 真实引擎复现（安装版同一套 77 句听写稿 `9_sivr-204-1_LTX.json`，16 句/批，`contextNum=8`，v2 模型，修复前代码）：
+    68 次「翻译结果行数 与 原文行数 不一致」、4 句 `(Failed)`、耗时 **73.1 s**；日志可见 `[test.json:1~16]` 反复
+    「单句循环重试2次出错，重置会话 → 连续2次出错，尝试拆分重试 → 单句循环重试5次出错，填充原文」。
+- **根因**：Sakura v2.0beta1 官方 README 改了请求约定（GGUF 内置模板也印证：模板里已没有 `enable_thinking` 分支）：
+  1. **删除了 system prompt**；
+  2. **前文翻译必须同时给原文与译文**，形式为
+     `[{"role":"user","content":"前文原文"},{"role":"assistant","content":"前文译文"},{"role":"user","content":"待翻译文本"}]`。
+  而 `GalTransl/Backend/SakuraTranslate.py` 沿用 v1.x 的多轮写法：
+  `system(Sakura_SYSTEM_PROMPT010)` + `user: "(上轮翻译请求)"` + `assistant: 仅上一批译文` + `user: 新提示词`。
+  v2 模型看到「一个没有对应原文的 assistant 回答」时，把上一批译文当作要续写的答案，直接复读上一批译文
+  （或把两批内容混在一起），于是输出行数错位 → GalTransl 判定解析错误 → 指数级重试 → 最终填 `(Failed)`。
+- **证据**：
+  - 抓取 GGUF 元数据：`general.version = v2.0beta1`、`general.architecture = qwen3`；`tokenizer.chat_template` 只剩
+    `system/user/assistant/tool` 常规分支，无 `enable_thinking` 预填 ` thinking` 块逻辑。
+  - 直接 HTTP 探测（同一批 8 句新输入 + 16 句上一批译文）：
+    - v1 风格历史（`user:"(上轮翻译请求)"` + `assistant:"上一批 16 句译文"`）→ 输出 **逐字复读上一批 16 句**；
+    - v2 风格历史（`user:前文原文` + `assistant:前文译文`）→ 正常输出新 8 句，且术语/语气沿用上文。
+  - 真实引擎同一 77 句语料 A/B（只改请求格式）：
+    | 版本 | 行数不一致告警 | `(Failed)` 句数 | 耗时 |
+    | --- | --- | --- | --- |
+    | 修复前（旧请求格式） | 68 | 4 | 73.1 s |
+    | 修复后（v2 成对历史 + 无 system） | 1（ASR 碎片被合并的瞬态，自动拆句恢复） | 0 | 15.2 s（打包后的 `translate.exe` 11.8 s） |
+- **改动**：
+  - `GalTransl/Backend/SakuraTranslate.py` 新增模块级函数：
+    - `is_sakura_v2_model(model_name)`：仅对含 `sakura` 且带 `v2` 段（`-v2` / `-v2.0...` / `_v2` 等）的文件名生效；
+    - `format_sakura_input_line(trans)`：统一输入行格式化（说话人包裹 + 换行转义），现输入行与历史原文共用；
+    - `build_sakura_messages(...)`：v2 不发 system，历史按 `user(前文原文)` + `assistant(前文译文)` 成对追加；
+      v1.x 保持原 `system + "(上轮翻译请求)" + 上一批译文` 写法（`galtransl-v3` 的 `legacy_history=False` 不变）。
+  - `CSakuraTranslate.translate()`：对 v2 模型用 `_collect_restore_context_items(trans_list, contextNum)` 取上下文内
+    已成功翻译的句子，原文走 `format_sakura_input_line`、译文走 `_format_restore_context_line`（含说话人「」形式，
+    与模型实际输出一致），组成成对历史消息；其余流程（解析/重试/缓存）不变。
+  - `app.py`：`MODEL_CATALOG` 新增 `sakura-v2-q6k`（`sakura-14b-qwen3-v2.0beta1-q6k.gguf`，12,121,936,160 B）与
+    `sakura-v2-iq4xs`（`sakura-14b-qwen3-v2.0beta1-iq4xs.gguf`，8,180,360,480 B），源仓库
+    `SakuraLLM/Sakura-14B-Qwen3-v2.0beta1-GGUF`（暂无魔搭镜像，走 hf-mirror 兜底）；`MODEL_LABELS` 与
+    `MODEL_DOWNLOAD_GROUPS['translation']` 同步加入（排在 v1.5 两个之后，仍优先推荐 v1.5 q6k/iq4xs）。
+  - 测试：新增 `tests/test_sakura_v2_prompt.py` 8 条（v2 识别、v2 无 system + 成对历史、首轮无历史、v1 旧格式回归、
+    输入行格式、`translate()` 实际组装消息含说话人与上下文）；`tests/test_model_settings_sync.py` 新增 v2 目录条目断言。
+- **验证**：
+  - `tests.test_sakura_v2_prompt` 8/8 通过；`tests.test_model_settings_sync` 28/28 通过；全量 `unittest discover`
+    182 条仅剩既有环境性失败（`test_crispasr_workflow` 3 error + 1 failure、`test_headless_skill`、`test_utils`）。
+  - 修改后 v1.5 回归（同一 77 句、`sakura-14b-qwen3-v1.5-q6k.gguf`）：13 次行数告警、0 句 `(Failed)`、25.4 s；
+    v1.x 请求消息在单测里与改动前逐字段一致。
+  - 打包：`translate.spec` 重出 `translate.exe`（SHA256 `17de4678b05927ff7bc1f64b7730d7fc68938a16842a3a3785b97255a3b571dd`），
+    归档内 `GalTransl.Backend.SakuraTranslate` 已含 `is_sakura_v2_model` / `build_sakura_messages` /
+    `format_sakura_input_line`；`app.spec --distpath dist_pt_v2` 重出主程序（SHA256
+    `e96431f77196d0be3df14b6345f76be9c18070c686dd14bd04aa68ef34ac7454`），归档 `app` 已含 `sakura-v2-q6k` /
+    `v2.0beta1`；`robocopy /E /XD cache project /XF gui_settings.yaml` 覆盖 `E:\Program\VoiceTransl`（3535 文件、
+    0 失败），模型 `*.gguf` 与 `gui_settings.yaml` 保留。
+  - 打包后的 `translate.exe` 对 v2 模型实跑：`VOICETRANSL_PROGRESS {"done": 77, "total": 77, "seconds": 11}`、
+    0 句 `(Failed)`。
+
+### 1.32 最小化改为普通程序任务栏行为（不再自动缩进托盘）
+
+- **发布状态**：暂不更新到线上（12-24 改动累计中，等后续一起统一推送/发版）。
+- **现象 / 需求**：点窗口最小化按钮后窗口被藏进托盘并弹气泡「程序已最小化到托盘」，任务栏里没有窗口；
+  用户要求最小化按普通 Windows 程序留在任务栏（已经另有「点关闭时最小化到托盘」开关负责关闭行为）。
+- **根因**：`app.py` 的 `MainWindow.changeEvent()` 对 `QEvent.WindowStateChange` + `isMinimized()` 无条件
+  执行 `QTimer.singleShot(0, self.hide)` 并 `tray_icon.showMessage(..., tray_minimized, ...)`，没有开关。
+- **改动**：
+  - `app.py`：`changeEvent()` 仅 `super().changeEvent(event)` 后调用拆分出的
+    `_handle_window_state_event(event)`；该方法只保留 `ActivationChange` 失焦时 `_schedule_auto_save()`，
+    删除最小化隐藏与气泡通知。`closeEvent()`（按 `close_to_tray_checkbox` 开关收进托盘并提示 `tray_close_hint`）、
+    `restore_from_tray()` / `quit_from_tray()` 及托盘菜单不变。
+  - `i18n.py`：删除 zh/en/ja 三处已无引用的 `tray_minimized` 文案。
+  - 测试：新增 `tests/test_minimize_behavior.py` 3 条（最小化事件不 hide / 不弹托盘消息；失焦仍延迟保存；
+    `close_to_tray` 勾选走托盘、不勾选真正退出）。
+- **验证**：`tests.test_minimize_behavior` 3/3 通过；全量 `unittest discover` 185 条仅剩既有环境性失败
+  （crispasr_workflow / headless_skill / test_utils）；`PyInstaller --clean --noconfirm app.spec
+  --distpath dist_minimize` 后 `robocopy /E /XD cache project /XF gui_settings.yaml` 覆盖
+  `E:\Program\VoiceTransl`；部署 `VoiceTransl.exe` SHA256
+  `f77a4dbf120134e25e56df26b6e4e7ee679c8e1f0cdb88d895418d7d18a2acf0`，`translate.exe` 保持
+  `17de4678b05927ff7bc1f64b7730d7fc68938a16842a3a3785b97255a3b571dd`；归档 `app` 已含
+  `_handle_window_state_event`、已无 `tray_minimized`；模型 `*.gguf` 与 `gui_settings.yaml` 保留。
+
+### 1.33 听写句子长度新增「沿用参数文件」锁 + 输出选项对调/居中 + 输出目标默认「目标」
+
+- **发布状态**：暂不更新到线上（12-24 起改动继续累计，等齐了一次性推送/发版）。
+- **现象 / 需求**（2026-12-26 用户四项）：
+  1. 「听写句子长度」滑条容易误触，需要一个默认勾选的「沿用参数文件」复选框；勾选后滑条置灰不可拖动。
+  2. 「完成后自动关机」与「以目标语言命名字幕文件」位置对调。
+  3. 对调后，原来居中的那两项（自动关机/多开 → 命名/多开）明显贴着右列，要整体左移，尽量在左右两列之间视觉居中。
+  4. 「输出目标」默认值改为「目标」。
+- **根因 / 设计**：
+  - 原实现只有滑条值 `0` 才等于「沿用参数文件」，滑条本身始终可拖；而它一旦非 0 就会被换算成
+    `--max-len`（1.2 的 3 字碎片教训），误触代价大。新增持久化键 `asr_use_param_file`（默认 `true`）：
+    勾选时 `effective_asr_max_chars()` 返回 `0`（`_build_crispasr_command` 不追加 `--max-len`，由
+    `crispasr/param.txt` 决定）；只有「取消勾选 **且** 开启听写」时滑条才可调；勾选时隐藏右侧「约 N 字」
+    标签，把宽度让给滑条。滑条原始值仍照旧存 `asr_max_chars`，取消勾选即可恢复。
+  - 选项区旧布局：`option_layout` 两列（col0 = 用源目录/不保存原始字幕，col1 = 嵌套 `right_grid`：
+    col0 自动关机+多开、col2 托盘+命名）。`right_grid` 列宽 263+16+212 已超过分到的 491px，所以中列紧挨右列
+    （视觉间隙 16px）而左侧空一大段。改为**三列网格**（列 0 = 左、列 2 = 中、列 4 = 右，行列不变）
+    + 两个等权 stretch 间隙列（列 1、列 3），剩余宽度对半分给左右间隙，中列自动落在左右两列
+    可见文字的视觉正中；右列仍贴右边缘（与「文件格式」下拉框右端对齐）。
+  - 对调后：中列 = 以目标语言命名字幕文件（行 0）/ 允许同时运行多个实例（行 1）；
+    右列 = 点关闭时最小化到托盘（行 0）/ 完成后自动关机（行 1）；左列不变。
+  - 「输出目标」下拉框初始化由 `setCurrentIndex(0)`（原文）改为 `findData('目标')`；`load_config()`
+    在既没有 `output_target` 也没有旧 `output_format` 时的兜底由 `双语SRT` 改为 `目标SRT`。已有保存值不动。
+- **改动**：
+  - `app.py`
+    - `initInputOutputTab()`：长度行 `[听写句子长度][滑条][约 N 字][☑ 沿用参数文件]`，复选框默认勾选，
+      接 `toggled → _update_asr_length_controls`；末尾调用 `_update_asr_length_controls()` 初始化灰化状态。
+    - 新增 `_update_asr_length_controls()`（转录开关 + 勾选状态共同决定滑条 enabled）与
+      `effective_asr_max_chars()`；`_update_asr_length_label()` 在勾选时 `asr_length_value.setVisible(False)`、
+      取消勾选时恢复并按值显示「约 N 字 / 沿用参数文件」，并刷新勾选框 tooltip。
+    - `update_processing_controls()` 的滑条使能改调 `_update_asr_length_controls()`。
+    - 生效值调用点统一改用 `effective_asr_max_chars()`：`MainWindow.run_worker()`（原 `asr_length_slider.value()`）
+      与离线自测 `_run_offline_asr_test`（原 `self.master.asr_length_slider.value()`）。
+    - `save_config()` 增加 `asr_use_param_file`；`load_config()` 读 `asr_use_param_file`，旧配置缺键时
+      按 `asr_max_chars == 0` 推断（0 → 勾选沿用参数文件；>5 的明确自定义值 → 不勾选保持可调），再刷新控件。
+    - `_retranslate_ui()` 的 `text_bindings` 增加 `asr_use_param_file_checkbox`。
+    - 选项区：删除 `right_grid` 嵌套布局；`option_layout` 改三列 + 列 1/3 各放一个
+      `QSpacerItem(0, 0, QSizePolicy.Expanding, QSizePolicy.Minimum)` 并 `setColumnStretch(1)/(3, 1)`；
+      控件落位见上；导入列表补 `QSpacerItem`。
+    - `output_target_combo` 默认选 `目标`；`load_config()` 旧格式兜底 `目标SRT`。
+  - `i18n.py`：三语新增 `asr_use_param_file_checkbox` / `asr_use_param_file_tip`。
+  - `tests/test_asr_length_controls.py`：新增 5 条（勾选 → 滑条禁用/生效 0/数值标签隐藏/tooltip 更新；
+    取消勾选 → 滑条可调且取滑条值；取消勾选且值 0 → 仍回退参数文件；转录关闭时无论勾选都禁用；三语 key 齐全）。
+- **验证**：
+  - 单测：`tests.test_asr_length_controls` 5/5；`test_issue_regressions` + `test_model_settings_sync` 合计 47 条通过；
+    全量 `unittest discover -s tests` 190 条，仅剩既有环境性失败（`test_crispasr_workflow` 3 error + 1 failure、
+    `test_utils` 缺 turtle、`test_headless_skill`）。
+  - 离屏 Qt 实测布局（1180×820，字符串宽 = 字体实测，`x` 为窗口坐标）：
+    - 输出选项（改后）：左列 x=42..305（最长文字尾 305）；中列 x=368..631（命名/多开）；右列 x=694..889
+      （托盘/自动关机，右端 889 与「文件格式」下拉框一致）。行 1 可见间隙 368-305=63 / 694-631=63；
+      行 0 为 131 / 114（该行中列文字更短，属正常）。改前：中列 x=398..661、右列 677..889，行 1 间隙
+      93 / 16。窗口 960×700：中列 362..625、右列 682..877，行 1 间隙 57 / 57；窗口 1400×820：173 / 173。
+      （英文/日文下窗口内容最小宽度已超过 1180，三列取自然宽度，间隙退化为 8px，与改动前一致。）
+    - 长度行（1180 宽）：勾选时 `沿用参数文件` 复选框 x=762..889（就在原状态文字位置），滑条 132..756 置灰
+      `enabled=False`，数值标签隐藏；取消勾选且值 20：滑条 132..640 可调、数值标签 646..756 显示「约 20 字」、
+      复选框仍 762..889。
+  - 离屏配置场景（`os.chdir` 打桩指向沙箱配置）：无配置文件/`asr_max_chars: 0` 无键 → checked、滑条禁用、
+    effective 0、`output_target=目标`(idx 1)；旧配置 `asr_max_chars: 20` 无键 → unchecked、可调、effective 20；
+    `asr_use_param_file: false` + 15 → unchecked、可调、15；`asr_use_param_file: true` + 20 → checked、禁用、0；
+    去掉 `output_target`/`output_format` 键 → 目标。
+  - 打包部署：`PyInstaller --clean --noconfirm app.spec --distpath dist_ui1226`（113 s，EXIT=0）；
+    `robocopy .\dist_ui1226\VoiceTransl E:\Program\VoiceTransl /E /XD cache project /XF gui_settings.yaml`
+    → 3535 文件，0 失败；部署 `VoiceTransl.exe` SHA256 `be53614f7a0c802647727e18ee93b550d7203b9e92a122efd5eeb710348a300a`
+    （与构建产物一致，该包随后被 1.34 覆盖），`translate.exe` 保持 `17de4678…b571dd`；打包归档 `app` 已含 `effective_asr_max_chars` /
+    `_update_asr_length_controls` / `asr_use_param_file_checkbox`，`PYZ` 内 `i18n` 含两个新 key 与中文文案；
+    `gui_settings.yaml`、模型与 `param.txt`（与模板逐字相同）保留；dist EXE 离屏启动 10 s 存活、无异常退出。
+
+### 1.34 修复 1.33 两处 UI 缺陷：未勾选时「沿用参数文件」文案重复 + 滑条禁用仍画主题青色
+
+- **发布状态**：同 1.33，仅本地 + 安装版，未推线上。
+- **现象**（用户 2026-12-26 13:37 截图）：取消勾选「沿用参数文件」且滑条在 0 时，行内出现
+  `沿用参数文件   ☐ 沿用参数文件` 两段相同文字；另外勾选（滑条禁用）时圆点/已填充轨道仍是主题青色，
+  看不出已禁用，用户要求勾选后箭头指向的圆点变灰。
+- **根因**：
+  1. `_update_asr_length_label()` 未勾选分支仍把滑条值 0 显示成 `asr_length_default`（「沿用参数文件」），
+     而这段文字此时同时是勾选框标签 → 重复。
+  2. qfluentwidgets `Slider.paintEvent` / `SliderHandle.paintEvent` 不看 enabled：`setEnabled(False)`
+     只屏蔽鼠标事件；手柄色 `lightHandleColor/darkHandleColor`、轨道 `lightGrooveColor/darkGrooveColor`
+     保持无效色，每帧回落 `themeColor()` 仍画主题青色。
+- **改动**：
+  - `app.py`：新增 `_GrayDisabledSlider(QSlider)`——重写 `setEnabled`，禁用时把圆点与已填充轨道色设为
+    `#A6A6A6`，启用时设回无效色 `QColor()`（绘制时继续跟随主题色）；`asr_length_slider` 改用它。
+  - `_update_asr_length_label()`：只在「未勾选 **且** 滑条值 > 0」显示「约 N 字」；勾选或值为 0 都隐藏
+    数值标签（值为 0 与沿用参数文件等效，已在勾选框 tooltip 注明）。
+  - `i18n.py`：删除已无引用的 `asr_length_default`（zh/en/ja），`asr_use_param_file_tip` 三语补
+    「滑条停在 0 时仍沿用参数文件」。
+  - `tests/test_asr_length_controls.py`：未勾选 0 改为断言数值标签隐藏；新增 `GrayDisabledSliderTests`
+    1 条（禁用 → 灰、启用 → 恢复无效色）。
+- **验证**：
+  - 单测：`test_asr_length_controls` 6/6；全量 191 条仅剩既有环境性失败。
+  - 离屏实测（窗口显示后）：勾选 → `handle=#a6a6a6`、`groove=#a6a6a6`、滑条 `enabled=False`、数值标签隐藏、
+    `effective=0`；未勾选且值 0 → 数值标签隐藏、手柄为无效色（跟随主题）、`effective=0`；未勾选且值 20 →
+    数值标签显示「约 20 字」、`effective=20`；再勾选 → 又变灰、`effective=0`、标签隐藏。
+  - 打包部署：`PyInstaller --clean --noconfirm app.spec --distpath dist_ui1226b`（136 s，EXIT=0；旧
+    `dist_ui1226` 删除被沙箱安全策略拦下，故改用新目录名）；归档 `app` 含 `_GrayDisabledSlider` /
+    `_apply_disabled_style` / `_DISABLED_COLOR` / `effective_asr_max_chars` / `saved_use_param_file`；
+    `robocopy .\dist_ui1226b\VoiceTransl E:\Program\VoiceTransl /E /XD cache project /XF gui_settings.yaml`
+    → 3536 文件、0 失败；部署 `VoiceTransl.exe` SHA256
+    `42ded6b37ac77aef012fc24cf5d460d49c82a16b2a902aecf1c00b1dff6e9a6d`（与构建产物一致），
+    `translate.exe` 仍为 `17de4678…b571dd`；dist EXE 离屏启动 8 s 存活。
+  - 安装版 `gui_settings.yaml`：用户 13:40 测试时已把 `asr_use_param_file` 写成 `false`，按「默认勾选」
+    恢复为 `true`（`asr_max_chars` 仍为 0，下次启动即为勾选+灰滑条状态）。
+
+### 1.35 进度条显示「预估用时（已用时）」+ 模型下载等下载处显示实时速度与预估用时
+
+> 注：其中「进度条预估用时」已于 1.38 按用户要求取消（误差太大）；下载处的速度/预估用时保留。
+
+- **发布状态**：同前，仅本地 + 安装版，未推线上。
+- **需求**（2026-12-26 第二轮）：
+  1. 进度条「已用时」前面加「预估用时」，例如 `预估用时：1小时3分钟x秒（已用时：5分20秒）`。
+  2. 模型下载等 3 处下载显示实时下载速度和预估用时。
+- **设计 / 改动**：
+  - `app.py` 新增纯函数便于单测：
+    - `_estimate_total_seconds(elapsed, percent)`：总用时 ≈ 已用时 × 100 / 百分比；百分比 ≤ 0.5% 或已用时 0
+      时返回 `None`（进度太低乘出来全是噪声），结果钳到 ≥ 已用时。
+    - `_format_transfer_speed(bps)`：≥1 MB/s 显示 `12.3 MB/s`，否则 `850 KB/s` / `12 B/s`。
+    - `_estimate_remaining_seconds(remaining, speed)`；速度未知返回 `None`。
+    - `_TransferRateMeter`：按两次采样的字节增量算瞬时速度再做指数平滑（默认 0.4）；字节数回落（换源/重试）
+      自动清零重来；`eta(done, total)` 求剩余时间。
+  - `TaskProgressRow.set_duration(seconds, finished, percent=None)`：进行中且能估算 → `progress_eta_elapsed`
+    「预估用时：E（已用时：X）」；估算不了（进度 0/过低、失败/取消冻结）仍只显示「已用时：X」；正常结束仍
+    「总用时：X」。`_refresh_elapsed()` 给每条运行中的子任务传 `percent=row.strip._percent`。
+  - `TaskProgressBoard._refresh_elapsed()` 的总进度行同理用 `_overall_percent()`（从 `_refresh_global()` 抽出）
+    估算；完成/取消逻辑不变。
+  - 列宽：实测 9pt 下最长串「预估用时：12小时34分56秒（已用时：12小时34分56秒）」= 403px，
+    `PROGRESS_TIME_WIDTH` 146 → **408**；文件名列受窗口挤压时自适应收窄
+    （`TaskProgressRow.resizeEvent`：先按其他固定列 644px + 进度条最小 110px 反算，钳在 150~260），
+    避免最小窗口下进度条被挤没。1180 宽实测：面板 1156 时子条 228px、总条 490px，右端对齐 1142；
+    960 窗口（面板 936）时文件名收至 158、子条仍有 110px。
+  - 模型下载弹窗（`_start_model_download`，听写模型 / 对齐模型 / 离线翻译模型 3 个「下载模型」按钮共用）：
+    `tick()` 里用 `_TransferRateMeter` 以 200ms 周期采样，`model_setup_progress` 三语格式改为带
+    `{speed}`、`{eta}`（未知时显示 `--`），如「听写模型　42%（已下载 512 MB · 12.3 MB/s · 预估用时 3分05秒）」。
+  - VAD 权重自动下载（`_ensure_vad_model_ready`）：进度继续折算进当前任务百分比，另外每 2 秒向日志写一行
+    `vad_download_progress`（百分比、MB/总 MB、实时速度、预估用时；新 key 三语齐全）。
+  - `i18n.py`：新增 `progress_eta_elapsed`、`vad_download_progress`，`model_setup_progress` 三语加 `{speed}/{eta}`。
+- **验证**：
+  - 新增 `tests/test_download_speed_eta.py` 7 条（速度单位、剩余时间、总用时估算边界、速度平滑与换源重置、
+    三语 key 齐全、用户示例格式逐字比对、下载弹窗/VAD 日志文案）；`tests/test_progress_rows_elapsed.py` 新增
+    `test_running_rows_and_global_show_estimated_total_with_elapsed`（0% 只显示已用时 → 25% 显示
+    「预估用时：4分20秒（已用时：1分05秒）」→ 回到 0% 退回已用时 → done 恢复「总用时：1分05秒」）。
+  - 全量 `unittest discover -s tests` 200 条，仅剩既有环境性失败。
+  - 离屏实测（见上列宽数据）；`_estimate_total_seconds(65, 25)=260` 等。
+  - 打包 `dist_ui1226c`（`app.spec`，EXIT=0），归档 `app` 含 `_estimate_total_seconds` / `_format_transfer_speed` /
+    `_TransferRateMeter` / `_overall_percent` 及两个新 i18n key，`PYZ` 内 `i18n` 含 `{speed}`、`预估用时：{eta}`；
+    `robocopy .\dist_ui1226c\VoiceTransl E:\Program\VoiceTransl /E /XD cache project /XF gui_settings.yaml log.log`
+    → 3535 复制 / 1 跳过（log.log）/ 0 失败；部署 `VoiceTransl.exe` SHA256
+    `6f99672ddeb8420bb8563e324b400221b4e26ac7af8608861c84c42fa804f8c9`（与构建产物一致），`translate.exe` 未变；
+    dist EXE 离屏启动 8 s 存活；`gui_settings.yaml` 保留（13:46 用户运行后已自动写入 `asr_use_param_file: true`）。
+
+### 1.36 模型下载进度对话框：居中到主窗口 + 加高 + 文案分多行换行
+
+- **发布状态**：同前，仅本地 + 安装版，未推线上。
+- **现象 / 需求**（2026-12-26 第三轮）：1.35 把速度、预估用时拼进同一行后，下载对话框又宽又扁——长模型名
+  `Sakura 14B Qwen3 v2.0beta1 · q6k（质量最高）· 擅长日语→中文` + 百分比 + MB + 速度 + 预估全挤在一行，
+  对话框被 QLabel 撑得很宽；且 QProgressDialog 未显式定位，没落在主窗口正中。用户要求：整体居中、
+  窗口加高、该换行的换行。
+- **根因**：`model_setup_progress` 单行文本无 `\n`，`QProgressDialog` 的默认 label 不换行（wordWrap=False），
+  `setMinimumWidth(420)` 只是下限，实际宽度由单行文本 sizeHint 决定；没有对对话框调用 move/居中。
+- **改动**：
+  - `i18n.py`：`model_setup_progress` 三语改为三行模板（`\n` 分隔）并新增 `{total_mb}`：
+    zh `正在下载：{label}\n{percent}%　已下载 {mb} / {total_mb} MB\n速度：{speed}　预估用时：{eta}`；
+    en `Downloading: {label}\n{percent}%  {mb} / {total_mb} MB downloaded\nSpeed: {speed}  Est. time: {eta}`；
+    ja `ダウンロード中：{label}\n{percent}%　{mb} / {total_mb} MB 済み\n速度：{speed}　予想時間：{eta}`。
+  - `app.py` `_start_model_download()`：取 `dialog.findChild(QLabel)` 开 `setWordWrap(True)`、
+    左上对齐（长模型名在固定宽度内自动折行）；`dialog.setFixedSize(540, 230)` 固定尺寸（替代
+    `setMinimumWidth(420)`），`show()` 后调用新增的 `MainWindow._center_dialog_on_main(dialog)`
+    （按 `self.frameGeometry().center()` 对齐 `dialog.frameGeometry()` 并 `move`），`tick()` 传 `total_mb`。
+  - `tests/test_download_speed_eta.py`：改断言三行格式（第 1 行「正在下载：听写模型」、第 2 行含 MB 进度、
+    第 3 行「速度：12.3 MB/s　预估用时：3分05秒」）；新增 `CenterDialogTests` 1 条（对话框中心 == 主窗口中心）。
+- **验证**：`tests.test_download_speed_eta` 8/8、`test_progress_rows_elapsed` 3/3；全量 201 条仅既有环境性失败；
+  离屏原型（QProgressDialog 540×230 + wordWrap + 模型名/进度/速度三行）实测 label 区 518×157、对话框中心
+  (691,491) 与主窗口中心 (691,491) 重合；打包 `dist_ui1226d`（EXIT=0），归档 `app` 含
+  `_center_dialog_on_main` / `setFixedSize` / `setWordWrap`，`PYZ` 内 `i18n` 含 `正在下载：{label}\n` 与 `{total_mb}`；
+  `robocopy ... /XF gui_settings.yaml log.log` 覆盖安装版 0 失败，部署 `VoiceTransl.exe` SHA256
+  `d418f33865edcd0ba89cc008134c6ca0c3e33bd0b37d759ba44895ee5516b8c9`（与构建产物一致），dist EXE 离屏启动 8 s 存活；
+  `gui_settings.yaml` 保留（`asr_use_param_file: true`）。
+
+### 1.37 模型下载对话框美化：去掉大片空白 + 已下载数字补单位 MB + 圆角进度条
+
+- **发布状态**：同前，仅本地 + 安装版，未推线上。
+- **现象**（用户 14:05 截图）：1.36 固定 540×230 后，文字只占顶部 ~55px，到进度条之间空出约 100px；
+  第二行「0% 已下载 0 / 7801 MB」里已下载的数字没有单位；进度条右侧还多出一个 QProgressBar 自带的「0%」
+  （和文案里的百分比重复）。
+- **改动**（`app.py` `_start_model_download` 与模块级工具）：
+  - 高度不再写死 230：`setFixedWidth(540)`，每次 `setLabelText` 后调用 `_center_dialog_on_main(dialog)`
+    （内部 `adjustSize()` 按实际行数/换行收缩高度并重新居中）。实测 3 行普通模型 129px、长名换行 143px，
+    基本无空白；打开瞬间就用三行 0% 模板填好，不闪短框。
+  - 文案单位：`model_setup_progress` 第二行改成 `{percent}%　已下载 {mb} MB / {total_mb} MB`（en/ja 同步）；
+    新增 `_format_mb_text(bytes)`：<100 MB 保留 1 位小数（`0.0 MB` / `0.4 MB`），否则取整（`512 MB` / `7801 MB`）。
+  - 进度条：`findChild(QProgressBar)` → `setTextVisible(False)` 去掉外部自带的「0%」，`setFixedHeight(14)`，
+    QSS 圆角蓝条（边框 #C9C9C9、圆角 4、底色 #F3F3F3、chunk #2E9BFF）；标签 `setContentsMargins(4,8,4,6)` 增加留白；
+    速度/预估未知时显示 `…` 而不是 `--`。
+  - `tests/test_download_speed_eta.py`：第二行断言改为 `42%　已下载 512 MB / 2048 MB`；新增
+    `test_format_mb_text_keeps_decimal_only_when_small`。
+- **验证**：真实 Windows 样式渲染（`WA_DontShowOnScreen` + `dialog.grab()`）对比改前 540×230 只剩一条缝：
+  改后 3 行 129px / 换行 143px，文案三行贴顶、进度条蓝色圆角、右侧无游离「0%」、取消按钮右下；
+  `test_download_speed_eta` 9 条全过，全量 202 条仅既有环境性失败；打包 `dist_ui1226e`（EXIT=0），归档 `app`
+  含 `_format_mb_text` / `QProgressBar` / `setTextVisible` 等、`PYZ` 内 `i18n` 含 `已下载 {mb} MB / {total_mb} MB`；
+  `robocopy ... /XF gui_settings.yaml log.log` 覆盖安装版 0 失败，部署 `VoiceTransl.exe` SHA256
+  `5e589314654775741d7820e192d4b6f470a908882faf77a36a1140c61e08c93f`（与构建产物一致），dist EXE 离屏启动 8 s 存活。
+
+### 1.38 取消进度条「预估用时」+ 修复用时列右侧大片空白
+
+- **发布状态**：同前，仅本地 + 安装版，未推线上。
+- **用户反馈**（2026-12-26 14:31 截图）：
+  1. 进度条右侧空出很大一块（红框区域）：用时列宽 408~420px，文案「预估用时：6分40秒（已用时：20秒）」只占 ~190px 且左对齐，右边 ~180px 全是空白。
+  2. 预估用时误差太大、和总用时完全对不上（20 秒时估 6 分 40 秒，实测听写完成远早于此），要求进度条直接取消预估用时。
+- **背景**：14:30 前后源码里还留着一版未接线的「按阶段权重估算」试验代码（`ETA_STAGE_KEYS` / `_TaskEtaTracker`
+  / `_normalize_stage_shares` 等，且 `_refresh_elapsed` 调 `set_duration(percent=…)` 而函数签名已改成
+  `estimate=`，属于半成品、运行即 TypeError）。根因是进度条百分比由 `TASK_STAGE_RANGES` 阶段区间拼出来
+  （刚开始听写就是 5%），拿它反推总时长必然不准。
+- **改动**：
+  - `app.py`：删除 `ETA_STAGE_KEYS`/`DEFAULT_STAGE_SHARES`/`_normalize_stage_shares`/`_stage_fraction`/
+    `_TaskEtaTracker` 整块试验代码；`TaskProgressRow.set_duration(seconds=None, finished=True)` 恢复为
+    进行中「已用时：X」/ 正常结束「总用时：X」/ 失败取消「已用时：X」；`_refresh_elapsed()` 子任务不再传
+    percent、总进度只在 `progress_elapsed` / `progress_total_elapsed` 间切换；`_refresh_global()` 仍用
+    `_overall_percent()`（无预估依赖）。
+  - 列宽 / 对齐：`PROGRESS_TIME_WIDTH` 420 → **146**（9pt 最长「已用时：12小时34分」143px，
+    `PROGRESS_TIME_MIN_WIDTH` 删除）；`name_label` 恢复 `setFixedWidth(300)`、`resizeEvent` 恢复只做 `_elide()`；
+    用时列（子任务 `duration_label` 与全局 `elapsed_label`）改为 **右对齐** `Qt.AlignRight | AlignVCenter`，
+    文字顶到面板右缘，短文案的空余留在百分比与用时之间而不是右侧（彻底消除截图里的红框空白）。
+  - `i18n.py`：删除 `progress_eta_elapsed`（zh/en/ja）。
+  - 下载相关不动：模型下载弹窗、VAD 日志的「速度/预估用时」保留（那是按字节÷速度算的，准确）。
+  - 测试：`test_progress_rows_elapsed.py` 把预估用例改为 `test_progress_bars_no_longer_show_estimated_total`
+    + 新增 `test_time_column_hugs_right_edge_without_trailing_blank`（列宽 146、右对齐、右缘贴面板）；
+    `test_download_speed_eta.py` 删除 `_estimate_total_seconds` 用例、key 列表去掉 `progress_eta_elapsed`、
+    新增断言三语都不再有该 key。
+- **验证**：`test_progress_rows_elapsed` 3 条、`test_download_speed_eta` 9 条通过；全量 202 条仅既有环境性失败；
+  离屏实测：面板 1040 宽 → 用时列 x=880..1026（面板右 1040，右边距 14 与原来一致）、进度条 334px；
+  1156 → 450px；936 最小宽度 → 230px（不再需要压缩文件名列）。打包 `dist_ui1226f`（EXIT=0），归档 `app`
+  已无 `_TaskEtaTracker`/`_estimate_total_seconds`/`progress_eta_elapsed`，`PYZ` 内 `i18n` 无该 key；
+  `robocopy ... /XF gui_settings.yaml log.log` 覆盖安装版 0 失败，部署 `VoiceTransl.exe` SHA256
+  `17d18754740ac44aaf2010b3978141cb2282b04fb7404e19ac934aa31eb7af3b`（与构建产物一致），dist EXE 离屏启动 8 s 存活。
+
+### 1.39 进度条用时列按文案宽度实时收缩（消除百分比与用时之间的空白）
+
+- **发布状态**：同前，仅本地 + 安装版，未推线上。
+- **现象**（用户 14:40 截图）：1.38 把用时列改成 146px 定宽 + 右对齐后，空白从"用时右侧"挪到了"5% 与
+  「已用时：1分13秒」之间"（实测约 90px）：文字只有 ~87~117px 宽，定宽 146px 多出 30~60px，加上
+  百分比列右对齐留白，看起来仍是一大段空。
+- **改动**：
+  - `app.py`：新增 `TaskProgressBoard._sync_time_column_width()`——每次 `_refresh_elapsed()` / `reset()` 后，
+    取全局行与所有子任务行当前用时文案的最大实测宽度 + 4px，夹在 `[PROGRESS_TIME_MIN_WIDTH=70,
+    PROGRESS_TIME_WIDTH=146]`，统一设给 `elapsed_label` 与各 `duration_label` 的 `setFixedWidth`。
+    所有行共用同一宽度、右对齐，进度条右端与百分比列位置保持一致，文案变长（9秒→10秒、跨小时）时自动加宽，
+    最长仍以 146px 封顶。
+  - 不改用时文案本身（仍是「已用时：X」/「总用时：X」）。
+  - `tests/test_progress_rows_elapsed.py`：`test_time_column_hugs_right_edge_without_trailing_blank` 改为
+    `test_time_column_hugs_text_without_trailing_blank`——短文案列宽 <100px、列宽 − 文字宽 ≤ 8px、
+    全局行与子任务行左边缘一致（只隔 8px 布局间距）、12 小时超长文案仍回到 146px。
+- **验证**：离屏实测 1079 宽面板（与用户截图同宽）：用时列 x=944..1065、宽 121px（文字 117px + 4），
+  百分比列右缘 936，间距仅 8px，进度条 398px；同面板改前分钟级文案下空出约 90px。把文案换成
+  「已用时：12小时34分」后列宽回到 146px、进度条 373px。`test_progress_rows_elapsed` 3 条、全量 202 条
+  仅既有环境性失败。打包 `dist_ui1226g`（EXIT=0），归档 `app` 含 `_sync_time_column_width` /
+  `PROGRESS_TIME_MIN_WIDTH`；`robocopy ... /XF gui_settings.yaml log.log` 覆盖安装版 0 失败，部署
+  `VoiceTransl.exe` SHA256 `ca2f319b2ba21e77125f2e0217a818498274f6c4e07a90e824d11f2f8b1b4137`
+  （与构建产物一致），dist EXE 离屏启动 8 s 存活。
+
 ## 二、下载
 
 到 [Releases](../../releases) 下载 **`VoiceTransl-v1.32-beta-win-cuda.zip`**（约 1.90 GiB）。

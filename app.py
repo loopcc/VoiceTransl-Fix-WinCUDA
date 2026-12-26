@@ -11,7 +11,7 @@ import shlex
 import socket
 import tempfile
 
-APP_VERSION = '1.32 beta3'
+APP_VERSION = '1.32 beta4'
 REPO_URL = 'https://github.com/loopcc/VoiceTransl-Fix-WinCUDA'
 
 # 单实例运行：默认同一安装目录只允许一个 VoiceTransl 进程；gui_settings.yaml 里
@@ -131,7 +131,7 @@ from PyQt5.QtWidgets import (
     QApplication, QVBoxLayout, QFileDialog, QFrame, QSystemTrayIcon, QMenu,
     QAction, QHBoxLayout, QCheckBox, QDialog, QLabel, QWidget, QLayout,
     QStackedWidget, QScrollArea, QSizePolicy, QMessageBox, QProgressDialog,
-    QGridLayout,
+    QGridLayout, QSpacerItem, QProgressBar,
 )
 from qfluentwidgets import PushButton as QPushButton, TextEdit as QTextEdit, LineEdit as QLineEdit, ComboBox as QComboBox, Slider as QSlider, PlainTextEdit as QPlainTextEdit, SplashScreen, SpinBox as QSpinBox
 from qfluentwidgets import (
@@ -380,6 +380,23 @@ MODEL_CATALOG = {
         'bytes': 8180361440,
         'min_vram_mb': 11000,
     },
+    # Sakura v2.0beta1（Qwen3 14B）：官方暂只有 HF GGUF 仓库（无魔搭镜像），
+    # 请求格式与 v1.5 不同（无 system prompt、前文须原文+译文成对），适配见
+    # GalTransl/Backend/SakuraTranslate.py 的 is_sakura_v2_model / build_sakura_messages。
+    'sakura-v2-q6k': {
+        'file': 'sakura-14b-qwen3-v2.0beta1-q6k.gguf',
+        'dir': 'llama',
+        'repo': 'SakuraLLM/Sakura-14B-Qwen3-v2.0beta1-GGUF',
+        'bytes': 12121936160,
+        'min_vram_mb': 16000,
+    },
+    'sakura-v2-iq4xs': {
+        'file': 'sakura-14b-qwen3-v2.0beta1-iq4xs.gguf',
+        'dir': 'llama',
+        'repo': 'SakuraLLM/Sakura-14B-Qwen3-v2.0beta1-GGUF',
+        'bytes': 8180360480,
+        'min_vram_mb': 11000,
+    },
     # 通用本地模型：配「llamacpp（通用本地模型）」翻译器使用，Unsloth 量化
     'llamacpp-qwen35-9b': {
         'file': 'Qwen3.5-9B-Q4_K_M.gguf',
@@ -521,6 +538,8 @@ MODEL_CATALOG = {
 MODEL_LABELS = {
     'sakura-q6k': ('Sakura 14B Qwen3 v1.5 · q6k（质量最高）· 擅长日语→中文', 12.1),
     'sakura-iq4xs': ('Sakura 14B Qwen3 v1.5 · iq4xs（省显存）· 擅长日语→中文', 8.2),
+    'sakura-v2-q6k': ('Sakura 14B Qwen3 v2.0beta1 · q6k（质量最高）· 擅长日语→中文', 12.1),
+    'sakura-v2-iq4xs': ('Sakura 14B Qwen3 v2.0beta1 · iq4xs（省显存）· 擅长日语→中文', 8.2),
     'llamacpp-qwen35-9b': ('Qwen3.5 9B 通用本地模型 · Q4_K_M · 擅长中/英/日等多语言', 5.7),
     'hy-mt3-1.8b-q8': ('Hy-MT3-1.8B 腾讯混元翻译 · Q8_0 · 擅长中/英/日等 102 种语言', 1.9),
     'hy-mt3-7b-q4': ('Hy-MT3-7B 腾讯混元翻译 · Q4_K_M · 擅长中/英/日等 102 种语言', 5.1),
@@ -554,6 +573,8 @@ MODEL_DOWNLOAD_GROUPS = {
     'translation': (
         'sakura-q6k',
         'sakura-iq4xs',
+        'sakura-v2-q6k',
+        'sakura-v2-iq4xs',
         'llamacpp-qwen35-9b',
         'hy-mt3-1.8b-q8',
         'hy-mt3-7b-q4',
@@ -1188,6 +1209,31 @@ def _split_output_format(output_format):
             return output_format[:-len(file_type)], file_type
     return output_format, ''
 
+# 目标语言代号 → 译文文件名里使用的短代号
+# zh-cn 写成 zh（xxx.zh.srt），zh-tw 保留地区避免简繁混用
+TARGET_LANG_FILE_CODES = {
+    'zh-cn': 'zh',
+    'zh-tw': 'zh-tw',
+    'en': 'en',
+    'ja': 'ja',
+    'ko': 'ko',
+    'ru': 'ru',
+    'fr': 'fr',
+}
+
+
+def target_lang_file_code(target_lang):
+    """把界面里的目标语言代码转成文件名友好的代号，例如 zh-cn → zh。"""
+    code = (target_lang or 'zh-cn').strip().lower().replace('_', '-')
+    return TARGET_LANG_FILE_CODES.get(code, code or 'zh')
+
+
+def translated_suffix(target_lang='zh-cn', file_type='.srt', use_target_lang=False):
+    """译文后缀：默认 .tg.srt；开启「以目标语言命名字幕文件」后为 .zh.srt。"""
+    if use_target_lang:
+        return f'.{target_lang_file_code(target_lang)}{file_type}'
+    return f'.tg{file_type}'
+
 # redirect sys.stdout and sys.stderr to one log file
 LOG_PATH = 'log.log'
 sys.stdout = open(LOG_PATH, 'w', encoding='utf-8')
@@ -1501,6 +1547,8 @@ class ConcurrentTranslationPool:
 
     verbose_galtransl: bool = False  # 类变量：详细模式开关，由 MainWindow 在启动翻译前设置
     discard_original_srt: bool = False  # 类变量：翻译完成后是否删除听写产出的原始字幕
+    target_lang: str = 'zh-cn'  # 类变量：目标语言代码，用于按目标语言命名字幕（如 .zh.srt）
+    name_by_target_lang: bool = False  # 类变量：是否用目标语言代号（否则默认 .tg.srt）
 
     @staticmethod
     def _translate_worker_thread(task_queue, result_queue, msg_queue, stop_event,
@@ -1543,6 +1591,7 @@ class ConcurrentTranslationPool:
         output_dir = tf_dict['output_dir']
         output_format = tf_dict['output_format']
         orig_srt_path = tf_dict['orig_srt_path']
+        target_lang = tf_dict.get('target_lang') or ConcurrentTranslationPool.target_lang or 'zh-cn'
 
         base = os.path.basename(base_path)
 
@@ -1656,7 +1705,8 @@ class ConcurrentTranslationPool:
         )
         ConcurrentTranslationPool._generate_output_impl(
             json_src, base_path, output_dir, output_format, workspace, orig_srt_path,
-            ConcurrentTranslationPool.discard_original_srt)
+            ConcurrentTranslationPool.discard_original_srt, target_lang,
+            ConcurrentTranslationPool.name_by_target_lang)
 
         send_status(_("status_translating_done", idx=worker_idx, base=base))
         msg_queue.put_progress(ev='task_state', key=base, state='done', percent=100)
@@ -1695,11 +1745,13 @@ class ConcurrentTranslationPool:
         return config_path
 
     @staticmethod
-    def _generate_output_impl(json_src, base_path, output_dir, output_format, workspace, orig_srt_path='', discard_original_srt=False):
+    def _generate_output_impl(json_src, base_path, output_dir, output_format, workspace, orig_srt_path='', discard_original_srt=False, target_lang='zh-cn', name_by_target_lang=False):
         """在线程中生成输出文件"""
         json_name = os.path.basename(json_src)
         gt_output_json = os.path.join(workspace, 'gt_output', json_name)
         base_name = os.path.basename(base_path)
+        tg_srt_suffix = translated_suffix(target_lang, '.srt', name_by_target_lang)
+        tg_lrc_suffix = translated_suffix(target_lang, '.lrc', name_by_target_lang)
         if not os.path.isfile(gt_output_json) or os.path.getsize(gt_output_json) == 0:
             raise RuntimeError(
                 f'Translator produced no subtitle data for {base_name}. '
@@ -1707,23 +1759,23 @@ class ConcurrentTranslationPool:
             )
 
         if output_format in ('目标SRT', '双语SRT'):
-            zh_srt_output = os.path.join(output_dir, base_name + '.tg.srt')
+            zh_srt_output = os.path.join(output_dir, base_name + tg_srt_suffix)
             make_srt(gt_output_json, zh_srt_output)
 
         if output_format in ('目标LRC', '双语LRC'):
-            lrc_output = os.path.join(output_dir, base_name + '.lrc')
+            lrc_output = os.path.join(output_dir, base_name + tg_lrc_suffix)
             make_lrc(gt_output_json, lrc_output)
 
         if output_format == '双语SRT':
             left = os.path.join(output_dir, base_name + '.srt')
-            right = os.path.join(output_dir, base_name + '.tg.srt')
+            right = os.path.join(output_dir, base_name + tg_srt_suffix)
             if os.path.exists(left) and os.path.exists(right):
                 merge_srt_files([left, right],
                                 os.path.join(output_dir, base_name + '.combine.srt'))
 
         if output_format == '双语LRC':
             left = os.path.join(output_dir, base_name + '.orig.lrc')
-            right = os.path.join(output_dir, base_name + '.lrc')
+            right = os.path.join(output_dir, base_name + tg_lrc_suffix)
             if os.path.exists(left) and os.path.exists(right):
                 merge_lrc_files([left, right],
                                 os.path.join(output_dir, base_name + '.combine.lrc'))
@@ -2202,10 +2254,13 @@ class ProgressStrip(QWidget):
 
 
 # 全局行与任务行共用同一套右侧列宽，保证两条进度条右端对齐。
-# 右侧统计用 9pt 小字（与任务状态徽章一致），列宽按实测：100% 52px、最长
-# 「已用时：12小时34分」143px；进度条直接延伸到列前，不再留大段空白。
+# 右侧统计用 9pt 小字（与任务状态徽章一致）：百分比列 56px；用时列不再是固定宽度，
+# 而是 TaskProgressBoard._sync_time_column_width() 按当前所有行里最长的「已用时：X」
+# 实时收缩（右对齐），最短 70px、最长不超过 146px（「已用时：12小时34分」实测 143px）。
+# 这样短文案时进度条能延伸到百分比前，右侧不会再空出一大段。
 PROGRESS_PERCENT_WIDTH = 56
 PROGRESS_TIME_WIDTH = 146
+PROGRESS_TIME_MIN_WIDTH = 70
 
 
 def _format_elapsed(seconds: float) -> str:
@@ -2218,6 +2273,75 @@ def _format_elapsed(seconds: float) -> str:
         return f'{minutes}分{secs:02d}秒'
     hours, minutes = divmod(minutes, 60)
     return f'{hours}小时{minutes:02d}分'
+
+
+def _format_transfer_speed(bytes_per_second: float) -> str:
+    """下载速度：12.3 MB/s / 850 KB/s / 12 B/s。"""
+    rate = max(0.0, float(bytes_per_second or 0.0))
+    if rate >= 1024 * 1024:
+        return f'{rate / (1024 * 1024):.1f} MB/s'
+    if rate >= 1024:
+        return f'{rate / 1024:.0f} KB/s'
+    return f'{rate:.0f} B/s'
+
+
+def _format_mb_text(byte_count) -> str:
+    """下载进度里的 MB 数：不足 100 MB 保留 1 位小数（0.4 MB 也能看出在动），否则取整。"""
+    mb = max(0.0, float(byte_count or 0.0)) / (1024 * 1024)
+    return f'{mb:.1f}' if mb < 100 else f'{mb:.0f}'
+
+
+def _estimate_remaining_seconds(remaining_bytes: float, bytes_per_second: float):
+    """按当前速度估算剩余字节还要多久；速度未知返回 None。"""
+    remaining = max(0.0, float(remaining_bytes or 0.0))
+    if remaining <= 0:
+        return 0.0
+    if not bytes_per_second or bytes_per_second <= 0:
+        return None
+    return remaining / float(bytes_per_second)
+
+
+class _TransferRateMeter:
+    """下载速度平滑器：按两次采样间的字节增量算瞬时速度，再做指数平滑。"""
+
+    def __init__(self, smoothing: float = 0.4):
+        self._smoothing = min(0.95, max(0.05, float(smoothing)))
+        self._last_time = None
+        self._last_bytes = None
+        self._speed = 0.0
+
+    @property
+    def speed(self) -> float:
+        return self._speed
+
+    def reset(self):
+        self._last_time = None
+        self._last_bytes = None
+        self._speed = 0.0
+
+    def update(self, done_bytes, now=None) -> float:
+        now = time() if now is None else float(now)
+        done_bytes = max(0.0, float(done_bytes or 0.0))
+        if self._last_bytes is not None and done_bytes < self._last_bytes:
+            # 换了下载源 / 重试从 0 开始，重新起算
+            self.reset()
+        if self._last_time is not None and self._last_bytes is not None:
+            dt = now - self._last_time
+            if dt > 0:
+                instant = max(0.0, (done_bytes - self._last_bytes) / dt)
+                if self._speed <= 0:
+                    self._speed = instant
+                else:
+                    self._speed = (
+                        self._speed * (1.0 - self._smoothing)
+                        + instant * self._smoothing
+                    )
+        self._last_time = now
+        self._last_bytes = done_bytes
+        return self._speed
+
+    def eta(self, done_bytes, total_bytes):
+        return _estimate_remaining_seconds((total_bytes or 0) - (done_bytes or 0), self._speed)
 
 
 class TaskProgressRow(QWidget):
@@ -2259,7 +2383,7 @@ class TaskProgressRow(QWidget):
 
         self.duration_label = QLabel('', self)
         self.duration_label.setFixedWidth(PROGRESS_TIME_WIDTH)
-        self.duration_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.duration_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.duration_label.setStyleSheet('color: #6B7280; font-size: 9pt;')
         layout.addWidget(self.duration_label, 0)
 
@@ -2341,7 +2465,7 @@ class TaskProgressBoard(SimpleCardWidget):
         glob.addWidget(self.global_percent_label, 0)
         self.elapsed_label = QLabel('', self)
         self.elapsed_label.setFixedWidth(PROGRESS_TIME_WIDTH)
-        self.elapsed_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.elapsed_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.elapsed_label.setStyleSheet('color: #6B7280; font-size: 9pt;')
         glob.addWidget(self.elapsed_label, 0)
         self._global_layout = glob
@@ -2403,6 +2527,7 @@ class TaskProgressBoard(SimpleCardWidget):
             self.elapsed_label.setText('')
         else:
             self._elapsed_timer.start()
+        self._sync_time_column_width()
         self._sync_visibility()
         self._emit_title()
 
@@ -2446,36 +2571,57 @@ class TaskProgressBoard(SimpleCardWidget):
             if started is None or row._state in FINAL_TASK_STATES:
                 continue
             row.set_duration(max(0.0, now - started), finished=False)
-        if self._batch_started is None:
-            return
-        total = self._total or len(self._rows)
-        has_cancelled = any(row._state == 'cancelled' for row in self._rows.values())
-        finished = (
-            bool(self._rows) and total > 0
-            and self._completed_count() >= total and not has_cancelled
-        )
-        formatted = _format_elapsed(max(0.0, time() - self._batch_started))
-        if finished:
-            self._elapsed_timer.stop()
-            self.elapsed_label.setText(_('progress_total_elapsed', time=formatted))
-        else:
-            if has_cancelled and total > 0 and self._completed_count() >= total:
+        if self._batch_started is not None:
+            total = self._total or len(self._rows)
+            has_cancelled = any(row._state == 'cancelled' for row in self._rows.values())
+            finished = (
+                bool(self._rows) and total > 0
+                and self._completed_count() >= total and not has_cancelled
+            )
+            formatted = _format_elapsed(max(0.0, now - self._batch_started))
+            if finished:
                 self._elapsed_timer.stop()
-            self.elapsed_label.setText(_('progress_elapsed', time=formatted))
+                self.elapsed_label.setText(_('progress_total_elapsed', time=formatted))
+            else:
+                if has_cancelled and total > 0 and self._completed_count() >= total:
+                    self._elapsed_timer.stop()
+                self.elapsed_label.setText(_('progress_elapsed', time=formatted))
+        self._sync_time_column_width()
 
-    def _refresh_global(self):
+    def _sync_time_column_width(self):
+        """用时列宽度按当前文案实测收缩（全局行与所有子任务行统一），空余不留到右侧。"""
+        labels = [self.elapsed_label] + [row.duration_label for row in self._rows.values()]
+        width = PROGRESS_TIME_MIN_WIDTH
+        for label in labels:
+            text = label.text()
+            if not text:
+                continue
+            width = max(width, label.fontMetrics().horizontalAdvance(text) + 4)
+        width = min(PROGRESS_TIME_WIDTH, width)
+        for label in labels:
+            if label.width() != width:
+                label.setFixedWidth(width)
+
+    def _overall_percent(self) -> float:
+        """总进度百分比：已完成算 1，取消的按冻结百分比，其余按各自的进度。"""
         total = self._total or len(self._rows)
-        # 「已完成」只算真正做完的；取消的按它被冻结的百分比计入进度，
-        # 这样点取消后总进度停在原地，而不是跳到 100% 假装跑完了。
+        if not total:
+            return 0.0
         done = sum(1 for row in self._rows.values() if row._state in ('done', 'skipped'))
         partial = sum(
             min(row.strip._percent / 100.0, 0.99)
             for row in self._rows.values()
             if row._state not in FINAL_TASK_STATES or row._state == 'cancelled'
         )
-        completed = done
+        return (done + partial) * 100.0 / total
+
+    def _refresh_global(self):
+        total = self._total or len(self._rows)
+        # 「已完成」只算真正做完的；取消的按它被冻结的百分比计入进度，
+        # 这样点取消后总进度停在原地，而不是跳到 100% 假装跑完了。
+        done = sum(1 for row in self._rows.values() if row._state in ('done', 'skipped'))
         self.global_label.setText(_('progress_global_label', done=done, total=total))
-        percent = ((completed + partial) * 100.0 / total) if total else 0.0
+        percent = self._overall_percent()
         self.global_strip.set_state(percent, '#2E9BFF' if percent < 100 else TASK_STATE_COLORS['done'])
         self.global_percent_label.setText(f'{int(percent)}%')
         self._refresh_elapsed()
@@ -2572,6 +2718,30 @@ class TaskProgressBoard(SimpleCardWidget):
             self._mark_current()
             self._refresh_global()
             self._emit_title()
+
+
+class _GrayDisabledSlider(QSlider):
+    """禁用时圆点/已填充轨道变灰的滑条。
+
+    qfluentwidgets 的 Slider 只挡住了鼠标事件，paintEvent 不看 enabled 状态：
+    setEnabled(False) 后圆点仍是主题青色，看着像还能拖。这里在禁用时把圆点和
+    已填充轨道切成灰色，重新启用时恢复为无效色（绘制时自动跟随主题色）。
+    """
+
+    _DISABLED_COLOR = QtGui.QColor(0xA6, 0xA6, 0xA6)
+
+    def setEnabled(self, enabled):
+        super().setEnabled(enabled)
+        self._apply_disabled_style(not enabled)
+
+    def _apply_disabled_style(self, disabled):
+        light = dark = self._DISABLED_COLOR if disabled else QtGui.QColor()
+        handle = getattr(self, 'handle', None)
+        if handle is not None:
+            handle.setHandleColor(light, dark)
+        self.lightGrooveColor = light
+        self.darkGrooveColor = dark
+        self.update()
 
 
 class MainWindow(QMainWindow):
@@ -2710,6 +2880,7 @@ class MainWindow(QMainWindow):
             'local_translator': self.local_translator_group.currentText(),
             'language': language,
             'asr_max_chars': self.asr_length_slider.value(),
+            'asr_use_param_file': self.asr_use_param_file_checkbox.isChecked(),
             'gpt_address': gpt_address,
             'gpt_model': gpt_model,
             'thinking_enabled': self.thinking_checkbox.isChecked(),
@@ -2721,6 +2892,7 @@ class MainWindow(QMainWindow):
             'output_target': self.output_target_combo.currentData(),
             'output_type': self.output_type_combo.currentData(),
             'discard_original_srt': self.discard_original_srt_checkbox.isChecked(),
+            'name_by_target_lang': self.name_by_target_lang_checkbox.isChecked(),
             'subtitle_font': subtitle_font,
             'output_dir': output_dir,
             'use_input_dir': use_input_dir,
@@ -2784,6 +2956,19 @@ class MainWindow(QMainWindow):
                 widget.stateChanged.connect(self._on_config_changed)
             elif isinstance(widget, QTextEdit):
                 widget.installEventFilter(self)
+
+    def _update_naming_tooltip(self, *args):
+        """悬停时按当前目标语言/文件格式/勾选状态显示对应的示例文件名。"""
+        widget = getattr(self, 'name_by_target_lang_checkbox', None)
+        if widget is None:
+            return
+        target_lang = self.target_lang.currentData() if hasattr(self, 'target_lang') else 'zh-cn'
+        file_type = 'SRT'
+        if hasattr(self, 'output_type_combo'):
+            file_type = self.output_type_combo.currentData() or 'SRT'
+        example = 'xxx' + translated_suffix(
+            target_lang, f'.{str(file_type).lower()}', widget.isChecked())
+        widget.setToolTip(_("io_name_by_target_lang_tip", example=example))
 
     def _apply_config_tooltips(self):
         """Keep visible labels compact and move longer guidance to tooltips."""
@@ -3145,7 +3330,7 @@ class MainWindow(QMainWindow):
     def update_processing_controls(self):
         """Keep language controls aligned with the actions selected on the input tab."""
         if hasattr(self, 'asr_length_slider'):
-            self.asr_length_slider.setEnabled(self.enable_transcription_checkbox.isChecked())
+            self._update_asr_length_controls()
         if hasattr(self, 'transcription_lang'):
             language_required = (
                 getattr(self, 'enable_transcription_checkbox', None) is not None
@@ -3413,6 +3598,17 @@ class MainWindow(QMainWindow):
                 pass
         self._emit_status(_('download_model_cancelling'))
 
+    def _center_dialog_on_main(self, dialog):
+        """把对话框摆到主窗口正中（主窗口不一定在屏幕中央，让 Qt 自己摆容易偏）。"""
+        try:
+            dialog.adjustSize()
+            parent_rect = self.frameGeometry()
+            frame = dialog.frameGeometry()
+            frame.moveCenter(parent_rect.center())
+            dialog.move(frame.topLeft())
+        except Exception:
+            pass
+
     def _start_model_download(self, key):
         """后台下载单个推荐模型，并在对话框中显示进度条（支持中途取消）。"""
         if key not in MODEL_CATALOG:
@@ -3436,10 +3632,33 @@ class MainWindow(QMainWindow):
         dialog.setAutoClose(False)
         dialog.setAutoReset(False)
         dialog.setMinimumDuration(0)
-        dialog.setMinimumWidth(420)
         dialog.setValue(0)
         dialog.canceled.connect(self._cancel_model_download)
+        # 外观：文案三行 + 长模型名自动换行；固定宽度、高度随行数自适应（不留大片空白）；
+        # 进度条改成圆角蓝条并隐藏 QProgressBar 自带的百分比文字（百分比已在第二行文案里）。
+        progress_label = dialog.findChild(QLabel)
+        if progress_label is not None:
+            progress_label.setWordWrap(True)
+            progress_label.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+            progress_label.setContentsMargins(4, 8, 4, 6)
+        progress_bar = dialog.findChild(QProgressBar)
+        if progress_bar is not None:
+            progress_bar.setTextVisible(False)
+            progress_bar.setFixedHeight(14)
+            progress_bar.setStyleSheet(
+                'QProgressBar{border:1px solid #C9C9C9;border-radius:4px;background:#F3F3F3;}'
+                'QProgressBar::chunk{background-color:#2E9BFF;border-radius:3px;}'
+            )
+        dialog.setFixedWidth(540)
+        # 初始就按三行文案排版，避免打开瞬间先缩成一行的再撑开
+        dialog.setLabelText(_(
+            'model_setup_progress',
+            label=MODEL_LABELS[key][0], percent='0',
+            mb=_format_mb_text(0), total_mb=_format_mb_text(MODEL_CATALOG[key]['bytes']),
+            speed='…', eta='…',
+        ))
         dialog.show()
+        self._center_dialog_on_main(dialog)
         self._model_download_dialog = dialog
 
         timer = QTimer(self)
@@ -3452,6 +3671,9 @@ class MainWindow(QMainWindow):
             except (TypeError, RuntimeError):
                 pass
             dialog.close()
+
+        # 实时下载速度（指数平滑）+ 预估剩余用时；每 200ms 采样一次
+        speed_meter = _TransferRateMeter()
 
         def tick():
             phase = state.get('phase')
@@ -3475,16 +3697,25 @@ class MainWindow(QMainWindow):
                 return
             if phase == 'done':
                 done_bytes = total_bytes = max(1, MODEL_CATALOG[key]['bytes'])
+                speed = speed_meter.speed
             else:
                 total_bytes = max(1, state.get('total') or MODEL_CATALOG[key]['bytes'])
                 done_bytes = max(0, state.get('done') or 0)
+                speed = speed_meter.update(done_bytes)
+            remaining = max(0, total_bytes - done_bytes)
+            eta = _estimate_remaining_seconds(remaining, speed)
             dialog.setValue(int(min(1.0, done_bytes / total_bytes) * 1000))
             dialog.setLabelText(_(
                 'model_setup_progress',
                 label=MODEL_LABELS[key][0],
                 percent=f'{done_bytes * 100 / total_bytes:.0f}',
-                mb=f'{done_bytes / (1024 * 1024):.0f}',
+                mb=_format_mb_text(done_bytes),
+                total_mb=_format_mb_text(total_bytes),
+                speed=_format_transfer_speed(speed) if speed > 0 else '…',
+                eta=_format_elapsed(eta) if eta is not None else '…',
             ))
+            # 文案行数可能变（长模型名换行 / 判定取消）：按新内容自适应高度并重新居中
+            self._center_dialog_on_main(dialog)
             if phase not in ('done', 'failed'):
                 return
             timer.stop()
@@ -3706,6 +3937,13 @@ class MainWindow(QMainWindow):
             if 0 < saved_max_chars <= 5:
                 saved_max_chars = 0
             self.asr_length_slider.setValue(saved_max_chars)
+            # 「沿用参数文件」默认勾选（滑条置灰，避免误触）；旧配置没有这个键时，
+            # 若滑条上保留着明确的自定义值（>5 字），说明用户确实在用长度滑条，保持可调。
+            saved_use_param_file = gui_settings.get('asr_use_param_file')
+            if saved_use_param_file is None:
+                saved_use_param_file = (saved_max_chars == 0)
+            self.asr_use_param_file_checkbox.setChecked(saved_use_param_file is not False)
+            self._update_asr_length_controls()
             language_index = self.transcription_lang.findData(saved_language)
             if language_index >= 0:
                 self.transcription_lang.setCurrentIndex(language_index)
@@ -3718,7 +3956,7 @@ class MainWindow(QMainWindow):
             self.proxy_address.setText(gui_settings.get('proxy_address', ''))
             if self.uvr_file:
                 self.uvr_file.setCurrentText(gui_settings.get('uvr_file', ''))
-            _fmt_loaded = gui_settings.get('output_format', '双语SRT')
+            _fmt_loaded = gui_settings.get('output_format', '目标SRT')
             # 迁移旧值：中文SRT/LRC → 目标SRT/LRC
             _fmt_migrate = {'中文SRT': '目标SRT', '中文LRC': '目标LRC'}
             _fmt_loaded = _fmt_migrate.get(_fmt_loaded, _fmt_loaded)
@@ -3733,6 +3971,8 @@ class MainWindow(QMainWindow):
                 self.output_type_combo.setCurrentIndex(_type_idx)
             self.discard_original_srt_checkbox.setChecked(
                 gui_settings.get('discard_original_srt', True) is not False)
+            self.name_by_target_lang_checkbox.setChecked(
+                gui_settings.get('name_by_target_lang', False) is True)
             subtitle_font = gui_settings.get('subtitle_font', '')
             if subtitle_font:
                 self.subtitle_font_combo.setCurrentText(subtitle_font)
@@ -4013,16 +4253,18 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
-    def changeEvent(self, event):
-        # Hide window instead of cluttering the taskbar when minimized
-        super().changeEvent(event)
-        if event.type() == QtCore.QEvent.WindowStateChange and self.isMinimized():
-            if getattr(self, 'tray_icon', None):
-                QTimer.singleShot(0, self.hide)
-                self.tray_icon.showMessage("VoiceTransl", _("tray_minimized"), QSystemTrayIcon.Information, 2000)
+    def _handle_window_state_event(self, event):
+        """窗口状态变化：最小化保持普通程序行为，留在任务栏（不再自动藏进托盘）。
 
+        收进托盘只由 closeEvent 按「点关闭时最小化到托盘」开关控制；
+        窗口失去焦点时仍延迟保存配置。
+        """
         if event.type() == QtCore.QEvent.ActivationChange and not self.isActiveWindow():
             self._schedule_auto_save()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        self._handle_window_state_event(event)
 
     def initLogTab(self):
         self.log_tab = Widget("Log", self)
@@ -4170,6 +4412,7 @@ class MainWindow(QMainWindow):
             'io_transcription_lang_label': 'io_transcription_lang_label',
             'enable_segment_checkbox': 'io_segment_checkbox',
             'io_segment_duration_label': 'io_segment_duration_label',
+            'asr_use_param_file_checkbox': 'asr_use_param_file_checkbox',
             'io_translation_group_label': 'io_translation_group_title',
             'enable_translation_checkbox': 'io_enable_translation_checkbox',
             'io_target_lang_label': 'io_target_lang_label',
@@ -4180,6 +4423,7 @@ class MainWindow(QMainWindow):
             'use_input_dir_checkbox': 'io_use_input_dir_checkbox',
             'auto_shutdown_checkbox': 'io_auto_shutdown_checkbox',
             'discard_original_srt_checkbox': 'io_discard_original_label',
+            'name_by_target_lang_checkbox': 'io_name_by_target_lang_label',
             'close_to_tray_checkbox': 'io_close_to_tray_checkbox',
             'allow_multi_instance_checkbox': 'io_allow_multi_instance_checkbox',
             'io_output_target_label': 'io_output_target_label',
@@ -4304,6 +4548,7 @@ class MainWindow(QMainWindow):
 
         for widget, translation_key in self._dynamic_i18n_labels:
             widget.setText(_(translation_key))
+        self._update_naming_tooltip()
         self._update_asr_length_label()
         self.thinking_checkbox.setText(_("thinking_label"))
         self.thinking_checkbox.setToolTip(_("thinking_tip"))
@@ -4340,9 +4585,42 @@ class MainWindow(QMainWindow):
             )
 
     def _update_asr_length_label(self, *args):
-        value = self.asr_length_slider.value()
-        self.asr_length_value.setText(_("asr_length_chars", value=value) if value else _("asr_length_default"))
+        checkbox = getattr(self, 'asr_use_param_file_checkbox', None)
+        if checkbox is not None:
+            checkbox.setToolTip(_("asr_use_param_file_tip"))
+        checked = checkbox is not None and checkbox.isChecked()
+        if hasattr(self, 'asr_length_value'):
+            # 只有「不沿用参数文件」且滑条给了非 0 值时才有可显示的数字；
+            # 勾选时、或滑条停在最左 0 时都隐藏，避免和勾选框文案「沿用参数文件」重复。
+            value = self.asr_length_slider.value()
+            show_value = (not checked) and value > 0
+            if show_value:
+                self.asr_length_value.setText(_("asr_length_chars", value=value))
+            self.asr_length_value.setVisible(show_value)
         self.asr_length_slider.setToolTip(_("asr_length_tip"))
+
+    def _update_asr_length_controls(self, *args):
+        """「沿用参数文件」勾选时滑条置灰不可拖动；取消勾选且开启听写时才可调。"""
+        if not hasattr(self, 'asr_length_slider'):
+            return
+        transcription_on = (
+            getattr(self, 'enable_transcription_checkbox', None) is None
+            or self.enable_transcription_checkbox.isChecked()
+        )
+        use_param_file = (
+            getattr(self, 'asr_use_param_file_checkbox', None) is not None
+            and self.asr_use_param_file_checkbox.isChecked()
+        )
+        self.asr_length_slider.setEnabled(transcription_on and not use_param_file)
+        self._update_asr_length_label()
+
+    def effective_asr_max_chars(self):
+        """当前生效的听写句子长度；0 表示不追加 --max-len，沿用参数文件。"""
+        checkbox = getattr(self, 'asr_use_param_file_checkbox', None)
+        if checkbox is not None and checkbox.isChecked():
+            return 0
+        slider = getattr(self, 'asr_length_slider', None)
+        return slider.value() if slider is not None else 0
 
     def initInputOutputTab(self):
         self.input_output_tab = Widget("Home", self)
@@ -4394,15 +4672,21 @@ class MainWindow(QMainWindow):
         length_label = BodyLabel(_("asr_length_label"))
         self._dynamic_i18n_labels.append((length_label, 'asr_length_label'))
         length_layout.addWidget(length_label)
-        self.asr_length_slider = QSlider(Qt.Horizontal)
+        self.asr_length_slider = _GrayDisabledSlider(Qt.Horizontal)
         self.asr_length_slider.setRange(0, 120)
         self.asr_length_slider.setPageStep(10)
         self.asr_length_value = BodyLabel()
         self.asr_length_value.setMinimumWidth(110)
         self.asr_length_slider.valueChanged.connect(self._update_asr_length_label)
-        self._update_asr_length_label()
         length_layout.addWidget(self.asr_length_slider, 1)
         length_layout.addWidget(self.asr_length_value)
+        # 「沿用参数文件」放在行尾原状态文字的位置：默认勾选，滑条置灰不可拖动，防止误触。
+        self.asr_use_param_file_checkbox = QCheckBox(_("asr_use_param_file_checkbox"))
+        self.asr_use_param_file_checkbox.setChecked(True)
+        self.asr_use_param_file_checkbox.setToolTip(_("asr_use_param_file_tip"))
+        self.asr_use_param_file_checkbox.toggled.connect(self._update_asr_length_controls)
+        length_layout.addWidget(self.asr_use_param_file_checkbox)
+        self._update_asr_length_controls()
         self.input_output_layout.addLayout(length_layout)
 
         # Translation settings stay together.
@@ -4467,7 +4751,9 @@ class MainWindow(QMainWindow):
             ('双语', 'output_target_bilingual'),
         ):
             self.output_target_combo.addItem(_(key), userData=value)
-        self.output_target_combo.setCurrentIndex(0)
+        # 默认输出译文（目标）
+        _default_output_target = self.output_target_combo.findData('目标')
+        self.output_target_combo.setCurrentIndex(_default_output_target if _default_output_target >= 0 else 0)
         format_layout.addWidget(self.output_target_combo, 1)
 
         self.io_output_type_label = BodyLabel(_("io_output_type_label"))
@@ -4478,9 +4764,12 @@ class MainWindow(QMainWindow):
         format_layout.addWidget(self.output_type_combo, 1)
         self.input_output_layout.addLayout(format_layout)
 
-        # 选项区统一为两列网格：左列放输出相关（输出到源文件目录 / 不保存原始字幕），
-        # 右列放程序行为（完成后自动关机 + 点关闭时最小化到托盘 / 允许同时运行多个实例）。
-        # 多开与「不保存原始字幕」同行且在其右侧；各列左对齐，不再用 stretch 把控件甩到两端。
+        # 选项区统一为三列网格（列 0/2/4，列 1/3 是两个等权 stretch 间隙）：
+        # 左列输出相关 = 输出到源文件目录（行 0）/ 不保存原始字幕（行 1）；
+        # 中列 = 以目标语言命名字幕文件（行 0）/ 允许同时运行多个实例（行 1）；
+        # 右列程序行为 = 点关闭时最小化到托盘（行 0）/ 完成后自动关机（行 1）。
+        # 中列两侧的 stretch 等权分配剩余宽度，使中列自动落在左右两列的视觉正中
+        # （原先中列紧贴右列，左侧空出一大段）。各列宽度取控件自然宽度，不再拉伸。
         self.use_input_dir_checkbox = QCheckBox(_("io_use_input_dir_checkbox"))
         self.use_input_dir_checkbox.stateChanged.connect(self.update_output_dir_controls)
         # 听写产出的原始字幕（日文 .srt）默认不留存，只保留翻译成品
@@ -4489,6 +4778,10 @@ class MainWindow(QMainWindow):
         self.auto_shutdown_checkbox = QCheckBox(_("io_auto_shutdown_checkbox"))
         # 默认单实例；勾选后允许同时运行多个 VoiceTransl（下次启动生效）
         self.allow_multi_instance_checkbox = QCheckBox(_("io_allow_multi_instance_checkbox"))
+        # 默认不勾选：译文命名保持 xxx.tg.srt；勾选后按目标语言代号命名 xxx.zh.srt
+        self.name_by_target_lang_checkbox = QCheckBox(_("io_name_by_target_lang_label"))
+        self.name_by_target_lang_checkbox.setChecked(False)
+        self.name_by_target_lang_checkbox.toggled.connect(self._update_naming_tooltip)
         # 默认开启：窗口关闭后收进托盘继续跑（读配置时会覆盖）
         self.close_to_tray_checkbox = QCheckBox(_("io_close_to_tray_checkbox"))
         self.close_to_tray_checkbox.setChecked(True)
@@ -4500,17 +4793,20 @@ class MainWindow(QMainWindow):
         option_layout.setVerticalSpacing(8)
         option_layout.addWidget(self.use_input_dir_checkbox, 0, 0)
         option_layout.addWidget(self.discard_original_srt_checkbox, 1, 0)
-        # 右列第一行：完成后自动关机在左，点关闭时最小化到托盘推到最右边（同一行）
-        behavior_row = QHBoxLayout()
-        behavior_row.setContentsMargins(0, 0, 0, 0)
-        behavior_row.setSpacing(16)
-        behavior_row.addWidget(self.auto_shutdown_checkbox)
-        behavior_row.addStretch(1)
-        behavior_row.addWidget(self.close_to_tray_checkbox)
-        option_layout.addLayout(behavior_row, 0, 1)
-        option_layout.addWidget(self.allow_multi_instance_checkbox, 1, 1)
-        option_layout.setColumnStretch(0, 1)
-        option_layout.setColumnStretch(1, 1)
+        option_layout.addWidget(self.name_by_target_lang_checkbox, 0, 2)
+        option_layout.addWidget(self.allow_multi_instance_checkbox, 1, 2)
+        option_layout.addWidget(self.close_to_tray_checkbox, 0, 4)
+        option_layout.addWidget(self.auto_shutdown_checkbox, 1, 4)
+        # 空列上的 setColumnStretch 会被 Qt 忽略，必须放真正的 Expanding 占位项
+        for gap_col in (1, 3):
+            option_layout.addItem(
+                QSpacerItem(0, 0, QSizePolicy.Expanding, QSizePolicy.Minimum),
+                0, gap_col,
+            )
+            option_layout.setColumnStretch(gap_col, 1)
+        self.target_lang.currentIndexChanged.connect(self._update_naming_tooltip)
+        self.output_type_combo.currentIndexChanged.connect(self._update_naming_tooltip)
+        self._update_naming_tooltip()
         self.input_output_layout.addLayout(option_layout)
 
         button_layout = QHBoxLayout()
@@ -5166,19 +5462,40 @@ _ASR_PROGRESS_RE = re.compile(r'progress\s*=\s*(\d+)\s*%', re.IGNORECASE)
 
 
 def _ensure_vad_model_ready(msg_queue=None, emit_status=None, task_key=None):
-    """VAD 权重缺失时下载；进度折算进当前任务进度条。"""
+    """VAD 权重缺失时下载；进度折算进当前任务进度条，日志每 2 秒报一次速度与预估用时。"""
     if vad_model_present():
         return
     # 连 crispasr 本体都不在时不折腾下载：_build_crispasr_command 会给出更准确的报错。
     if not _crispasr_installed():
         return
 
+    meter = _TransferRateMeter()
+    last_report = [0.0]
+
     def on_progress(done, total):
+        now = time()
         if task_key and total and msg_queue is not None:
             msg_queue.put_progress(
                 ev='task_percent', key=task_key,
                 percent=int(min(99, done * 100 / total)),
             )
+        if msg_queue is None or not total:
+            return
+        speed = meter.update(done, now)
+        if done < total and now - last_report[0] < 2.0:
+            return
+        last_report[0] = now
+        speed_text = _format_transfer_speed(speed) if speed > 0 else '--'
+        eta = meter.eta(done, total)
+        eta_text = _format_elapsed(eta) if eta is not None else '--'
+        msg_queue.put("detail", _(
+            'vad_download_progress',
+            percent=int(min(100, done * 100 / total)),
+            mb=f'{done / (1024 * 1024):.1f}',
+            total_mb=f'{total / (1024 * 1024):.1f}',
+            speed=speed_text,
+            eta=eta_text,
+        ))
 
     if msg_queue is not None:
         msg_queue.put("detail", _('vad_download_needed', path=vad_model_path()))
@@ -5538,7 +5855,7 @@ class MainWorker(QObject):
                 command = _build_crispasr_command(
                     staged_audio, output_base, model_file, language,
                     param_crispasr, aligner_file=aligner_file, backend=backend,
-                    max_chars=self.master.asr_length_slider.value(),
+                    max_chars=self.master.effective_asr_max_chars(),
                 )
                 self.msg_queue.put("detail", _format_command(command))
                 proc = self._start_process(command, label='CrispASR test')
@@ -6027,7 +6344,7 @@ class MainWorker(QObject):
 
         return segment_files, total_duration
 
-    def _merge_segment_translations(self, segment_files, segment_tfs, original_base_path, output_json_path, final_output_dir, output_format, duration):
+    def _merge_segment_translations(self, segment_files, segment_tfs, original_base_path, output_json_path, final_output_dir, output_format, duration, target_lang='zh-cn', name_by_target_lang=False):
         """合并多个分段的翻译结果，调整时间戳并生成最终字幕文件"""
         from prompt2srt import make_srt, make_lrc, merge_lrc_files
         from srt2prompt import merge_srt_files
@@ -6041,6 +6358,8 @@ class MainWorker(QObject):
         segment_lrcs_zh = []
 
         base_name = os.path.basename(original_base_path)
+        tg_srt_suffix = translated_suffix(target_lang, '.srt', name_by_target_lang)
+        tg_lrc_suffix = translated_suffix(target_lang, '.lrc', name_by_target_lang)
 
         if not segment_files:
             raise RuntimeError('No audio segments to merge')
@@ -6060,7 +6379,7 @@ class MainWorker(QObject):
                 segment_srts_orig.append(require_subtitle(orig_srt))
 
             if output_format in ('目标SRT', '双语SRT'):
-                zh_srt = os.path.join(segment_dir, segment_name + '.tg.srt')
+                zh_srt = os.path.join(segment_dir, segment_name + tg_srt_suffix)
                 segment_srts_zh.append(require_subtitle(zh_srt))
 
             if output_format in ('原文LRC', '双语LRC'):
@@ -6069,7 +6388,7 @@ class MainWorker(QObject):
                 segment_lrcs_orig.append(require_subtitle(orig_lrc))
 
             if output_format in ('目标LRC', '双语LRC'):
-                zh_lrc = os.path.join(segment_dir, segment_name + '.lrc')
+                zh_lrc = os.path.join(segment_dir, segment_name + tg_lrc_suffix)
                 segment_lrcs_zh.append(require_subtitle(zh_lrc))
 
         # 生成最终的合并字幕文件
@@ -6078,13 +6397,13 @@ class MainWorker(QObject):
             merge_srt_files(segment_srts_orig, final_srt, duration)
 
         if output_format in ('目标SRT', '双语SRT'):
-            final_zh_srt = os.path.join(final_output_dir, base_name + '.tg.srt')
+            final_zh_srt = os.path.join(final_output_dir, base_name + tg_srt_suffix)
             merge_srt_files(segment_srts_zh, final_zh_srt, duration)
 
         if output_format == '双语SRT':
             final_combine_srt = os.path.join(final_output_dir, base_name + '.combine.srt')
             left = os.path.join(final_output_dir, base_name + '.srt')
-            right = os.path.join(final_output_dir, base_name + '.tg.srt')
+            right = os.path.join(final_output_dir, base_name + tg_srt_suffix)
             if os.path.exists(left) and os.path.exists(right):
                 merge_srt_files([left, right], final_combine_srt)
 
@@ -6095,13 +6414,13 @@ class MainWorker(QObject):
             merge_lrc_files(segment_lrcs_orig, final_lrc, duration)
 
         if output_format in ('目标LRC', '双语LRC'):
-            final_zh_lrc = os.path.join(final_output_dir, base_name + '.lrc')
+            final_zh_lrc = os.path.join(final_output_dir, base_name + tg_lrc_suffix)
             merge_lrc_files(segment_lrcs_zh, final_zh_lrc, duration)
 
         if output_format == '双语LRC':
             final_combine_lrc = os.path.join(final_output_dir, base_name + '.combine.lrc')
             left = os.path.join(final_output_dir, base_name + '.orig.lrc')
-            right = os.path.join(final_output_dir, base_name + '.lrc')
+            right = os.path.join(final_output_dir, base_name + tg_lrc_suffix)
             if os.path.exists(left) and os.path.exists(right):
                 merge_lrc_files([left, right], final_combine_lrc)
 
@@ -6127,7 +6446,7 @@ class MainWorker(QObject):
         gpt_dict = self.master.gpt_dict.toPlainText()
         after_dict = self.master.after_dict.toPlainText()
         param_crispasr = self.master.param_crispasr.toPlainText()
-        asr_max_chars = self.master.asr_length_slider.value()
+        asr_max_chars = self.master.effective_asr_max_chars()
         param_llama = self.master.param_llama.toPlainText()
         selected_output_format = self.master.selected_output_format()
         output_dir = self.master.output_dir_edit.text().strip() or self.master.default_output_dir()
@@ -6238,6 +6557,12 @@ class MainWorker(QObject):
         # 同步「翻译完成后不保存原始字幕文件」设置到翻译线程池
         ConcurrentTranslationPool.discard_original_srt = (
             self.master.discard_original_srt_checkbox.isChecked()
+        )
+        # 同步目标语言代号（字幕文件名 .tg.srt / .zh.srt ...）
+        ConcurrentTranslationPool.target_lang = target_lang
+        # 同步「以目标语言命名字幕文件」开关
+        ConcurrentTranslationPool.name_by_target_lang = (
+            self.master.name_by_target_lang_checkbox.isChecked()
         )
 
         self._translation_pool = None
@@ -6512,7 +6837,7 @@ class MainWorker(QObject):
 
                     # 合并所有片段的翻译结果
                     self._emit_status(_("status_merge_segments"))
-                    self._merge_segment_translations(segment_files, segment_tfs, base_path, json_path, current_output_dir, output_format, threshold_seconds)
+                    self._merge_segment_translations(segment_files, segment_tfs, base_path, json_path, current_output_dir, output_format, threshold_seconds, target_lang, ConcurrentTranslationPool.name_by_target_lang)
 
                     self._emit_status(_("status_segment_done"))
                     self.msg_queue.put_progress(

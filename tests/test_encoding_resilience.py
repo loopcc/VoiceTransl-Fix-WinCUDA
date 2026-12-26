@@ -178,8 +178,8 @@ class ProgressStateTests(unittest.TestCase):
     def test_window_title_base_includes_version(self):
         import app
 
-        self.assertEqual(app.APP_VERSION, '1.32 beta3')
-        self.assertEqual(app._window_title_base(), 'VoiceTransl 1.32 beta3')
+        self.assertEqual(app.APP_VERSION, '1.32 beta4')
+        self.assertEqual(app._window_title_base(), 'VoiceTransl 1.32 beta4')
 
     def test_batch_elapsed_labels_exist_in_all_languages(self):
         import i18n

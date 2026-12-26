@@ -160,6 +160,32 @@ class DownloadCatalogTests(unittest.TestCase):
         self.assertGreater(entry['bytes'], 5 * 1024 ** 3)
         self.assertIn('llamacpp-qwen35-9b', app.MODEL_LABELS)
 
+    def test_sakura_v2_models_are_catalogued_with_mirror_url(self):
+        self.assertIn('sakura-v2-q6k', app.MODEL_DOWNLOAD_GROUPS['translation'])
+        self.assertIn('sakura-v2-iq4xs', app.MODEL_DOWNLOAD_GROUPS['translation'])
+        for key, quant, expected_bytes in (
+            ('sakura-v2-q6k', 'q6k', 12121936160),
+            ('sakura-v2-iq4xs', 'iq4xs', 8180360480),
+        ):
+            entry = app.MODEL_CATALOG[key]
+            self.assertEqual(entry['file'], f'sakura-14b-qwen3-v2.0beta1-{quant}.gguf')
+            self.assertEqual(entry['dir'], 'llama')
+            self.assertEqual(
+                entry['repo'], 'SakuraLLM/Sakura-14B-Qwen3-v2.0beta1-GGUF',
+            )
+            self.assertEqual(entry['bytes'], expected_bytes)
+            self.assertIn(key, app.MODEL_LABELS)
+            self.assertIn('日语→中文', app.MODEL_LABELS[key][0])
+            urls = app.model_download_urls(key)
+            self.assertTrue(urls[0].startswith('https://hf-mirror.com/SakuraLLM/'))
+            self.assertTrue(urls[0].endswith(entry['file']))
+        v2_file = app.MODEL_CATALOG['sakura-v2-q6k']['file']
+        self.assertEqual(
+            app.pick_local_model_for_translator('sakura（日语本地模型）', [v2_file]),
+            v2_file,
+        )
+        self.assertTrue(app._model_matches_local_translator('sakura（日语本地模型）', v2_file))
+
     def test_modelscope_is_preferred_domestic_source(self):
         keys = (
             'sakura-q6k', 'sakura-iq4xs', 'llamacpp-qwen35-9b',
