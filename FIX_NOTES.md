@@ -1530,6 +1530,52 @@ crispasr: error: failed to initialise backend 'haas'
   `VoiceTransl.exe` SHA256 `ca2f319b2ba21e77125f2e0217a818498274f6c4e07a90e824d11f2f8b1b4137`
   （与构建产物一致），dist EXE 离屏启动 8 s 存活。
 
+### 1.40 v1.32 beta4：改名并打包发行 + fork 代码/程序上传 + 上游 PR #64 同步后续更新
+
+- **需求**（2026-12-26 15:00）：
+  1. 版本改名 `1.32 beta4`，打包最终落地文件（zip）；
+  2. 把今天连同 12-24 起待上传的代码与新程序一起推到我的仓库 `loopcc/VoiceTransl-Fix-WinCUDA`；
+  3. 对比原作者仓库的上游 PR（#64 仍 OPEN 未审核），把没提交的后续更新也补进 PR。
+- **版本号同步**：`app.py` `APP_VERSION='1.32 beta4'`；`tests/test_encoding_resilience.py` 断言；
+  `.github/workflows/build.yaml` `version` 默认值 `v1.32-beta4`；`vt-final/README.md` 当前版本 + 功能列表新增 7~11 条。
+- **fork 仓库提交**（`E:\workspace\VoiceTransl\vt-final` → `origin/main`）：
+  - `e130afa feat: v1.32 beta4 — Sakura v2 支持、命名开关、界面与下载体验更新`：把 12-24 起一直未提交的工作区
+    改动全部纳入（`app.py`、`i18n.py`、`GalTransl/Backend/SakuraTranslate.py`、`SKILL.md`、`FIX_NOTES.md`、
+    `README.md`、8 个测试文件 + 4 个新测试文件、`.github/workflows/build.yaml`）；`dist_*`、`build_*.log` 等
+    构建产物不提交（`.gitignore` 已列 `dist/`，`dist_*` 为历史命名保持未跟踪）。
+  - 随后提交本发行记录并推送（见下），tag `v1.32-beta4` 指到最终提交。
+- **打包与发行**：
+  - `PyInstaller --clean --noconfirm app.spec --distpath dist_beta4`（EXIT=0），补入
+    `_internal/crispasr/cache/firered-vad.gguf`（2,357,952 字节，取自安装版），其余目录与 beta3 打包结构一致（无模型权重）。
+  - `archive/release-1.32-beta4/VoiceTransl-v1.32-beta4-win-cuda.zip`：3540 个条目，
+    2,035,807,791 字节，SHA256 `31a04dc7efe7161b898ae624233277ba93dd082103ce62313ba80a71e7a3b1ee`，
+    `zipfile.testzip()` 无坏块，含 `VoiceTransl/_internal/crispasr/cache/firered-vad.gguf`。
+  - EXE 归档校验：`app` 含 `'1.32 beta4'`、`_GrayDisabledSlider`、`_format_mb_text`、`_sync_time_column_width`；
+    `translate.exe` 与 beta3 相同（`17de4678…b571dd`）。
+  - GitHub release：`v1.32-beta4`（release id `498135100`，标题 `VoiceTransl 1.32 beta4`，说明见
+    `archive/release-1.32-beta4/release_notes.md`），上传唯一资产 `VoiceTransl-v1.32-beta4-win-cuda.zip` 并
+    设为 latest；发布地址 <https://github.com/loopcc/VoiceTransl-Fix-WinCUDA/releases/tag/v1.32-beta4>。
+  - 本机 `E:\Program\VoiceTransl` 覆盖为 `dist_beta4`（`robocopy /E /XD cache project /XF gui_settings.yaml log.log`），
+    保留 `gui_settings.yaml`、`project/`、模型与 VAD；部署 `VoiceTransl.exe` SHA256
+    `3e0f114f53431958387adbb8752af9f077259b08d9e600d98dfd33241546cfff`（与构建产物一致）。
+- **上游 PR #64 同步**（`E:\workspace\VoiceTransl\pr` 分支 `feat/1.32-beta`，base `upstream/main` `96fb599`）：
+  - 对比结果：分支原在 `3c0e312`（已含 beta3 的 Hy-MT3 / TranslateGemma 更新），但缺 12-24 ~ 12-26 的全部更新：
+    命名开关、Sakura v2 适配与推荐项、最小化行为、听写长度复选框、输出选项区三列、下载弹窗/速度、进度列等。
+  - 同步文件（LF 换行，回退 fork 专属内容）：`app.py`（去掉 `APP_VERSION`/`REPO_URL`/`_window_title_base`，
+    窗口标题恢复 `_("window_title")`，`btn_wiki` 链接恢复上游仓库）、`i18n.py`、
+    `GalTransl/Backend/SakuraTranslate.py`、`tests/test_issue_regressions.py`、`test_model_settings_sync.py`、
+    `test_progress_rows_elapsed.py`，新增 `test_asr_length_controls.py`、`test_download_speed_eta.py`、
+    `test_minimize_behavior.py`、`test_sakura_v2_prompt.py`；不携带 fork 的 README/FIX_NOTES/版本号/打包产物/
+    `test_encoding_resilience` 版本断言与 `test_single_instance` 仓库链接差异。
+  - 提交 `d4988bd feat: 命名开关、Sakura v2、听写长度锁定与下载/进度面板体验更新`，推送
+    `loopcc/VoiceTransl feat/1.32-beta`；PR #64 仍 `OPEN`、`MERGEABLE`，标题改为
+    「feat: 解码容错、进度面板、本地模型配置、Sakura v2 与听写/输出体验更新」，说明顶部新增
+    「2026-12-26 更新」段并更新测试统计。
+  - pr 克隆下 `python -m unittest discover -s tests`：192 项，仅剩仓库既有环境性失败
+    （`test_crispasr_workflow` 3 error + 1 failure、`test_utils` 缺 tkinter/turtle；`test_headless_skill` 为 fork 专属未带入）。
+- **验证**：fork 全量 202 条仅既有环境性失败；`dist_beta4` 离屏启动 8 s 存活；release 资产上传后核对
+  `state=uploaded`、大小 2,035,807,791 与本地一致、digest 与 SHA256 一致。
+
 ## 二、下载
 
 到 [Releases](../../releases) 下载 **`VoiceTransl-v1.32-beta-win-cuda.zip`**（约 1.90 GiB）。
