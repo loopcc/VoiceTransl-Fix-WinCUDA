@@ -17,7 +17,7 @@ a = Analysis(
 # These are complete, independently built runtimes. Add them after Analysis so
 # PyInstaller does not scan their DLLs again and copy another CUDA runtime into
 # the main executable's _internal directory. Keep each backend's DLLs together.
-for runtime_dir in ('llama', 'crispasr', 'separate', 'ffmpeg', 'translate'):
+for runtime_dir in ('llama', 'crispasr', 'separate', 'ffmpeg', 'translate', 'fw_asr'):
     a.datas += Tree(runtime_dir, prefix=runtime_dir, typecode='DATA')
 
 pyz = PYZ(a.pure)

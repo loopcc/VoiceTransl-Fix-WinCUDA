@@ -38,3 +38,4 @@ vaporetto
 aiofiles
 httpx-aiohttp
 budoux
+faster-whisper

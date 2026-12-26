@@ -93,7 +93,12 @@ class LocalModelPlanTests(unittest.TestCase):
         import app
 
         for key, entry in app.MODEL_CATALOG.items():
-            self.assertTrue(entry['file'].endswith('.gguf'), key)
+            if entry.get('files'):
+                # faster-whisper CT2 目录型模型（多文件），模型名是目录名而不是 .gguf 文件
+                self.assertTrue(entry['files'], key)
+                self.assertTrue(any(name == 'model.bin' for name, _ in entry['files']), key)
+            else:
+                self.assertTrue(entry['file'].endswith('.gguf'), key)
             self.assertTrue(entry['repo'].count('/') == 1, key)
             self.assertGreater(entry['bytes'], 512 * 1024, key)
             self.assertIn(key, app.MODEL_LABELS, key)
