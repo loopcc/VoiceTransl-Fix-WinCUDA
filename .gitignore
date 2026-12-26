@@ -28,6 +28,7 @@ whisper-faster/whisper-faster.exe
 _xxl_data
 project/config.yaml
 separate/
+fw_asr/
 crispasr
 
 # 构建产物 / 发布包

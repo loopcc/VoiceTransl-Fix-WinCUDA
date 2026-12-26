@@ -139,13 +139,14 @@ class LocalTranslatorModelMatchTests(unittest.TestCase):
 
 class DownloadCatalogTests(unittest.TestCase):
     def test_download_groups_cover_catalog(self):
-        expected_dirs = {'asr': 'crispasr', 'aligner': 'crispasr',
-                         'translation': 'llama'}
+        expected_dirs = {'asr': {'crispasr', 'faster_whisper/models'},
+                         'aligner': {'crispasr'},
+                         'translation': {'llama'}}
         for category, keys in app.MODEL_DOWNLOAD_GROUPS.items():
             self.assertTrue(keys, category)
             for key in keys:
                 self.assertIn(key, app.MODEL_CATALOG)
-                self.assertEqual(app.MODEL_CATALOG[key]['dir'], expected_dirs[category])
+                self.assertIn(app.MODEL_CATALOG[key]['dir'], expected_dirs[category])
         self.assertIn('asr-haas-f16', app.MODEL_DOWNLOAD_GROUPS['asr'])
         self.assertIn('sakura-q6k', app.MODEL_DOWNLOAD_GROUPS['translation'])
         self.assertIn('llamacpp-qwen35-9b', app.MODEL_DOWNLOAD_GROUPS['translation'])

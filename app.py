@@ -6,6 +6,8 @@ os.chdir(sys._MEIPASS) if _FROZEN else os.chdir(os.path.dirname(os.path.abspath(
 # PyInstaller 打包后使用独立 exe，源码运行时使用 python 脚本
 _TRANSLATE_CMD = ['translate/translate'] if _FROZEN else [sys.executable, 'translate.py']
 _SEPARATE_CMD = ['separate/separate'] if _FROZEN else [sys.executable, 'separate.py']
+# faster-whisper（CTranslate2）听写 worker，与 crispasr 并列的第二种听写引擎
+_FW_ASR_CMD = ['fw_asr/fw_asr'] if _FROZEN else [sys.executable, 'fw_asr.py']
 import shutil
 import shlex
 import socket
@@ -283,7 +285,10 @@ def _download_to(url: str, dest: Path, on_progress=None, timeout=30, use_proxy=T
                     cancel.detach(response)
         if cancel is not None and cancel.is_set():
             raise _DownloadCancelled()
-        if tmp.stat().st_size < VAD_MODEL_MIN_BYTES:
+        # 大模型权重文件若只有几百字节基本是错误页/断流；小配置文件（json 等）由调用方按
+        # 预期字节数校验，这里不设 128KB 门槛，否则 faster-whisper 的 configuration.json
+        # （64 字节）会被误判成失败。
+        if dest.suffix.lower() in ('.gguf', '.bin', '.onnx') and tmp.stat().st_size < VAD_MODEL_MIN_BYTES:
             size = tmp.stat().st_size
             tmp.unlink(missing_ok=True)
             raise IOError(f'downloaded file is too small ({size} bytes)')
@@ -488,6 +493,42 @@ MODEL_CATALOG = {
         'bytes': 1624555275,
         'min_vram_mb': 0,
     },
+    # Faster-Whisper（CTranslate2）版 Whisper：模型是目录（model.bin + config.json +
+    # tokenizer.json + vocabulary.json + preprocessor_config.json），放在
+    # faster_whisper/models/<目录名>/，由独立的 fw_asr worker 执行，比 whisper.cpp
+    # 的 ggml 快 2~4 倍（RTX 4080S 实测：turbo ≈ 40x 实时，large-v3 ≈ 14x 实时）。
+    'asr-fw-large-v3': {
+        'file': 'faster-whisper-large-v3',
+        'dir': 'faster_whisper/models',
+        'repo': 'Systran/faster-whisper-large-v3',
+        'ms_repo': 'Systran/faster-whisper-large-v3',
+        'bytes': 3090835788,
+        'files': [
+            ('config.json', 2394),
+            ('configuration.json', 86),
+            ('preprocessor_config.json', 340),
+            ('tokenizer.json', 2480617),
+            ('vocabulary.json', 1068114),
+            ('model.bin', 3087284237),
+        ],
+        'min_vram_mb': 0,
+    },
+    'asr-fw-turbo': {
+        'file': 'faster-whisper-large-v3-turbo',
+        'dir': 'faster_whisper/models',
+        'repo': 'mobiuslabsgmbh/faster-whisper-large-v3-turbo',
+        'ms_repo': 'mobiuslabsgmbh/faster-whisper-large-v3-turbo',
+        'bytes': 1621666047,
+        'files': [
+            ('config.json', 2263),
+            ('configuration.json', 64),
+            ('preprocessor_config.json', 340),
+            ('tokenizer.json', 2710337),
+            ('vocabulary.json', 1068114),
+            ('model.bin', 1617884929),
+        ],
+        'min_vram_mb': 0,
+    },
     # Haas-ja-v1.0：600M 日文专用 FastConformer+KDA+TDT，经 parakeet 运行时执行，
     # 需要 CrispASR >= v0.8.50（本安装版自带 0.8.60）。自带时间戳，不依赖对齐模型。
     'asr-haas-f16': {
@@ -550,6 +591,8 @@ MODEL_LABELS = {
     'asr-qwen3-q8': ('Qwen3-ASR 1.7B 多语言 · q8_0 · 擅长 30 种语言+22 种中文方言', 2.5),
     'asr-qwen3-q4': ('Qwen3-ASR 1.7B 多语言 · q4_k · 擅长 30 种语言+22 种中文方言', 1.5),
     'asr-whisper-turbo-f16': ('Whisper large-v3-turbo · F16 · 擅长约 99 种语言（小语种兜底）', 1.6),
+    'asr-fw-large-v3': ('Faster-Whisper large-v3 · CTranslate2 f16 · 多语言精度最高（约 14x 实时）', 2.9),
+    'asr-fw-turbo': ('Faster-Whisper large-v3-turbo · CTranslate2 f16 · 多语言、速度快（约 40x 实时）', 1.5),
     'asr-haas-f16': ('Haas-ja-v1.0 日语专家 · f16', 1.2),
     'asr-haas-v15-f16': ('Haas-ja-v1.5 日语专家 · f16', 1.2),
     'aligner-f16': ('Qwen3 强制对齐 0.6B · f16 · 支持中/英/日等 11 种语言', 1.8),
@@ -563,6 +606,8 @@ MODEL_DOWNLOAD_GROUPS = {
     'asr': (
         'asr-haas-f16',
         'asr-haas-v15-f16',
+        'asr-fw-turbo',
+        'asr-fw-large-v3',
         'asr-whisper-turbo-f16',
         'asr-qwen3-q8',
         'asr-qwen3-q4',
@@ -586,11 +631,27 @@ MODEL_DOWNLOAD_GROUPS = {
 
 def model_path(key: str) -> Path:
     entry = MODEL_CATALOG[key]
+    if entry.get('files'):
+        # 多文件目录型模型（faster-whisper CT2）：主权重是 faster_whisper/models/<名>/model.bin
+        return FW_MODEL_ROOT / entry['file'] / 'model.bin'
     return Path(entry['dir']) / entry['file']
 
 
 def model_present(key: str) -> bool:
     entry = MODEL_CATALOG[key]
+    if entry.get('files'):
+        base = FW_MODEL_ROOT / entry['file']
+        for name, expected in entry['files']:
+            path = base / name
+            try:
+                size = path.stat().st_size
+            except OSError:
+                return False
+            if expected and size != expected:
+                return False
+            if name == 'model.bin' and size < 512 * 1024:
+                return False
+        return True
     try:
         size = model_path(key).stat().st_size
     except OSError:
@@ -770,10 +831,9 @@ def recommend_local_models(total_vram_mb):
     }
 
 
-def model_download_urls(key: str):
-    """返回按优先级排列的下载地址：魔搭国内源 → hf-mirror → 官方 HF。"""
+def _download_urls_for_source(key: str, source_file: str):
+    """某个仓库文件的候选下载地址：魔搭国内源 → hf-mirror → 官方 HF。"""
     entry = MODEL_CATALOG[key]
-    source_file = entry.get('url_file') or entry['file']
     urls = []
     if entry.get('modelscope_url'):
         urls.append(entry['modelscope_url'])
@@ -781,7 +841,7 @@ def model_download_urls(key: str):
         url = MODELSCOPE_BASE_URL.format(repo=entry['ms_repo'], file=source_file)
         if url not in urls:
             urls.append(url)
-    if entry.get('download_url'):
+    if entry.get('download_url') and not entry.get('files'):
         if entry['download_url'] not in urls:
             urls.append(entry['download_url'])
     for template in MODEL_BASE_URLS:
@@ -791,14 +851,22 @@ def model_download_urls(key: str):
     return urls
 
 
-def download_catalog_model(key: str, on_progress=None, timeout=60, cancel=None):
-    """按「魔搭国内源 → hf-mirror → 官方 HF」优先级下载一个模型。"""
+def model_download_urls(key: str):
+    """返回按优先级排列的下载地址：魔搭国内源 → hf-mirror → 官方 HF。"""
     entry = MODEL_CATALOG[key]
-    dest = model_path(key)
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    if entry.get('files'):
+        # 多文件模型给出主权重 model.bin 的候选地址
+        return _download_urls_for_source(key, 'model.bin')
+    source_file = entry.get('url_file') or entry['file']
+    return _download_urls_for_source(key, source_file)
 
+
+def _download_one_file(key: str, dest: Path, source_file: str, expected: int,
+                       on_progress=None, timeout=60, cancel=None):
+    """下载单个文件并校验字节数；按国内源 → 镜像 → 官方 HF 依次尝试。"""
+    dest.parent.mkdir(parents=True, exist_ok=True)
     errors = []
-    urls = model_download_urls(key)
+    urls = _download_urls_for_source(key, source_file)
     for url in urls:
         domestic = ('modelscope.cn' in url) or ('hf-mirror' in url)
         for use_proxy in ((False, True) if domestic else (True, False)):
@@ -808,7 +876,6 @@ def download_catalog_model(key: str, on_progress=None, timeout=60, cancel=None):
                 _download_to(url, dest, on_progress=on_progress, timeout=timeout,
                              use_proxy=use_proxy, cancel=cancel)
                 # 断线/限速截断会留下「看起来存在」的半个文件，必须按预期字节数校验
-                expected = entry.get('bytes') or 0
                 got = dest.stat().st_size
                 if expected and abs(got - expected) > max(1024 * 1024, expected * 0.01):
                     dest.unlink(missing_ok=True)
@@ -821,6 +888,44 @@ def download_catalog_model(key: str, on_progress=None, timeout=60, cancel=None):
                     raise _DownloadCancelled()
                 errors.append(f"{url} ({'代理' if use_proxy else '直连'}): {exc}")
     raise RuntimeError('; '.join(errors))
+
+
+def download_catalog_model(key: str, on_progress=None, timeout=60, cancel=None):
+    """按「魔搭国内源 → hf-mirror → 官方 HF」优先级下载一个模型。"""
+    entry = MODEL_CATALOG[key]
+    if entry.get('files'):
+        # 多文件目录型模型（faster-whisper CT2）：逐文件下载到 faster_whisper/models/<名>/
+        base_dir = FW_MODEL_ROOT / entry['file']
+        base_dir.mkdir(parents=True, exist_ok=True)
+        files = list(entry['files'])
+        grand_total = sum(size for _, size in files)
+        offset = 0
+        for name, expected in files:
+            dest = base_dir / name
+            if dest.is_file() and expected and dest.stat().st_size == expected:
+                offset += expected
+                if on_progress:
+                    on_progress(offset, grand_total)
+                continue
+            current_offset = offset
+
+            def _progress(done, _total, _offset=current_offset):
+                if on_progress:
+                    on_progress(_offset + done, grand_total)
+
+            _download_one_file(
+                key, dest, name, expected,
+                on_progress=_progress, timeout=timeout, cancel=cancel,
+            )
+            offset += expected
+        return model_path(key)
+
+    dest = model_path(key)
+    return _download_one_file(
+        key, dest, entry.get('url_file') or entry['file'],
+        entry.get('bytes') or 0,
+        on_progress=on_progress, timeout=timeout, cancel=cancel,
+    )
 
 
 class _LocalModelSetupThread(threading.Thread):
@@ -873,6 +978,34 @@ def _list_crispasr_models():
     )
 
 
+# faster-whisper（CTranslate2）目录型模型：faster_whisper/models/<目录名>/model.bin
+FW_MODEL_ROOT = Path('faster_whisper') / 'models'
+FW_MODEL_MARKER = 'model.bin'
+
+
+def _is_faster_whisper_model(name) -> bool:
+    """下拉框里的名字是否是 faster-whisper 目录型模型（不是 crispasr 的 .gguf）。"""
+    text = str(name or '').strip()
+    if not text or text.lower().endswith('.gguf') or Path(text).is_absolute():
+        return False
+    return (FW_MODEL_ROOT / text / FW_MODEL_MARKER).is_file()
+
+
+def _list_faster_whisper_models():
+    root = FW_MODEL_ROOT
+    if not root.is_dir():
+        return []
+    return sorted(
+        child.name for child in root.iterdir()
+        if child.is_dir() and (child / FW_MODEL_MARKER).is_file()
+    )
+
+
+def _list_asr_models():
+    """听写模型下拉框全集：已有 crispasr 的 gguf + faster-whisper 目录型模型。"""
+    return _list_crispasr_models() + _list_faster_whisper_models()
+
+
 def _list_crispasr_aligners():
     model_dir = Path('crispasr')
     if not model_dir.is_dir():
@@ -893,6 +1026,8 @@ def _recommended_backend_for_model(model_file):
     name = Path(str(model_file or '')).name.lower()
     if not name:
         return None
+    if _is_faster_whisper_model(Path(str(model_file or '')).name):
+        return 'faster-whisper'
     if 'haas' in name:
         return 'haas'
     if 'qwen3-asr' in name:
@@ -3771,7 +3906,7 @@ class MainWindow(QMainWindow):
     def refresh_speech_model_lists(self):
         if hasattr(self, 'asr_model_file'):
             current_model = self.asr_model_file.currentText()
-            asr_models = _list_crispasr_models()
+            asr_models = _list_asr_models()
             self.asr_model_file.clear()
             self.asr_model_file.addItems(asr_models)
             if current_model in asr_models:
@@ -4886,7 +5021,7 @@ class MainWindow(QMainWindow):
         asr_model_row = QHBoxLayout()
         asr_model_row.setSpacing(8)
         self.asr_model_file = QComboBox()
-        self.asr_model_file.addItems(_list_crispasr_models())
+        self.asr_model_file.addItems(_list_asr_models())
         asr_model_row.addWidget(self.asr_model_file, 1)
         self.download_asr_model_button = QPushButton(_("download_model_btn"))
         self.download_asr_model_button.clicked.connect(
@@ -5447,11 +5582,18 @@ def _gpu_free_mb():
 
 
 def _model_mb(path_value) -> int:
-    """模型文件的 MB 数；相对路径按 crispasr/ 解析（与 _build_crispasr_command 一致）。"""
+    """模型体积（MB）；faster-whisper 目录型模型按整目录求和，其余按文件大小。"""
     try:
-        path = Path(path_value)
+        name = str(path_value or '')
+        path = Path(name)
         if not path.is_absolute():
-            path = Path('crispasr') / path
+            if _is_faster_whisper_model(name):
+                path = FW_MODEL_ROOT / name
+            else:
+                path = Path('crispasr') / path
+        if path.is_dir():
+            total = sum(p.stat().st_size for p in path.rglob('*') if p.is_file())
+            return int(total / (1024 * 1024))
         return int(path.stat().st_size / (1024 * 1024))
     except OSError:
         return 0
@@ -5459,6 +5601,22 @@ def _model_mb(path_value) -> int:
 
 # CrispASR --print-progress 的输出： "crispasr: progress =  42% (10/24 slices)"
 _ASR_PROGRESS_RE = re.compile(r'progress\s*=\s*(\d+)\s*%', re.IGNORECASE)
+# faster-whisper worker（fw_asr.py）的输出： "FWASR_PROGRESS 42%"
+_FW_PROGRESS_RE = re.compile(r'FWASR_PROGRESS\s*(\d+)\s*%', re.IGNORECASE)
+
+
+def _build_fw_asr_command(input_file, output_file, model_name, language, max_chars=None):
+    """生成 faster-whisper worker 的启动参数（与 _build_crispasr_command 并列）。"""
+    model_dir = (FW_MODEL_ROOT / str(model_name)).resolve()
+    command = list(_FW_ASR_CMD) + [
+        '--model', str(model_dir),
+        '--input', str(Path(input_file).resolve()),
+        '--output', str(Path(output_file).resolve()),
+        '--language', str(language or 'auto'),
+    ]
+    if max_chars is not None and int(max_chars) > 0:
+        command += ['--max-chars', str(int(max_chars))]
+    return command
 
 
 def _ensure_vad_model_ready(msg_queue=None, emit_status=None, task_key=None):
@@ -5835,30 +5993,41 @@ class MainWorker(QObject):
             param_crispasr = self.master.param_crispasr.toPlainText().strip()
             if not model_file:
                 raise ValueError(_("offline_test_asr_model_missing"))
-            if not aligner_file:
+            is_fw_model = _is_faster_whisper_model(model_file)
+            if not is_fw_model and not aligner_file:
                 raise ValueError(_("offline_test_aligner_missing"))
 
             self._emit_status(_(
                 "status_offline_asr_test_starting", model=model_file
             ))
-            # 与正式流程一致：缺 VAD 权重先自动补齐，否则 CrispASR 只会 exit(1)
-            _ensure_vad_model_ready(
-                msg_queue=getattr(self, 'msg_queue', None),
-                emit_status=getattr(self, '_emit_status', None),
-            )
+            if not is_fw_model:
+                # 与正式流程一致：缺 VAD 权重先自动补齐，否则 CrispASR 只会 exit(1)
+                _ensure_vad_model_ready(
+                    msg_queue=getattr(self, 'msg_queue', None),
+                    emit_status=getattr(self, '_emit_status', None),
+                )
             test_root = Path('project/cache/asr_tests')
             test_root.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix='test_', dir=test_root) as temp_dir:
-                staged_audio = Path(temp_dir) / ('input' + audio_file.suffix)
-                shutil.copyfile(audio_file, staged_audio)
                 output_base = Path(temp_dir) / 'transcript'
-                command = _build_crispasr_command(
-                    staged_audio, output_base, model_file, language,
-                    param_crispasr, aligner_file=aligner_file, backend=backend,
-                    max_chars=self.master.effective_asr_max_chars(),
-                )
+                result_file = output_base.with_suffix('.srt')
+                if is_fw_model:
+                    command = _build_fw_asr_command(
+                        audio_file, result_file, model_file, language,
+                        max_chars=self.master.effective_asr_max_chars(),
+                    )
+                    proc_label = 'faster-whisper test'
+                else:
+                    staged_audio = Path(temp_dir) / ('input' + audio_file.suffix)
+                    shutil.copyfile(audio_file, staged_audio)
+                    command = _build_crispasr_command(
+                        staged_audio, output_base, model_file, language,
+                        param_crispasr, aligner_file=aligner_file, backend=backend,
+                        max_chars=self.master.effective_asr_max_chars(),
+                    )
+                    proc_label = 'CrispASR test'
                 self.msg_queue.put("detail", _format_command(command))
-                proc = self._start_process(command, label='CrispASR test')
+                proc = self._start_process(command, label=proc_label)
                 try:
                     return_code = proc.wait(timeout=300)
                 except subprocess.TimeoutExpired as exc:
@@ -5868,9 +6037,8 @@ class MainWorker(QObject):
                     self._emit_status(_("status_offline_test_cancelled"))
                     return
                 if return_code != 0:
-                    raise RuntimeError(f'CrispASR exited with code {return_code}')
+                    raise RuntimeError(f'{proc_label} exited with code {return_code}')
 
-                result_file = output_base.with_suffix('.srt')
                 if not result_file.is_file() or result_file.stat().st_size == 0:
                     raise RuntimeError(_("offline_test_asr_no_output"))
 
@@ -6186,6 +6354,13 @@ class MainWorker(QObject):
         max_chars=None, task_key=None, task_name=None,
     ):
         """使用 CrispASR + forced aligner 处理单个音频文件。"""
+        if _is_faster_whisper_model(asr_model_file):
+            self._process_single_audio_fw(
+                wav_file, asr_model_file, json_path, language,
+                start_named_proc, stop_named_proc,
+                max_chars=max_chars, task_key=task_key, task_name=task_name,
+            )
+            return
         base_path = wav_file[:-4]  # 去掉 .wav
         intermediate_srt = base_path + '.srt'
         work_root = Path('project/cache/crispasr_jobs').resolve()
@@ -6247,6 +6422,57 @@ class MainWorker(QObject):
             stop_named_proc('crispasr')
             shutil.rmtree(work_dir, ignore_errors=True)
             # Keep the SRT until its caller has exported/merged the subtitles.
+
+    def _process_single_audio_fw(
+        self, wav_file, model_name, json_path, language,
+        start_named_proc, stop_named_proc, max_chars=None, task_key=None, task_name=None,
+    ):
+        """使用 faster-whisper（CTranslate2）worker 处理单个音频文件，产出与 crispasr 相同的 SRT/JSON。"""
+        base_path = wav_file[:-4]  # 去掉 .wav
+        intermediate_srt = base_path + '.srt'
+        work_root = Path('project/cache/fw_asr_jobs').resolve()
+        work_root.mkdir(parents=True, exist_ok=True)
+        work_dir = Path(tempfile.mkdtemp(prefix='job_', dir=work_root))
+        output_srt = work_dir / 'transcript.srt'
+        try:
+            # 常驻的翻译模型可能把显存吃满，先按实际余量决定要不要让位
+            release = getattr(self, '_release_translation_model_for_asr', None)
+            if release is not None:
+                release(model_name, None)
+            command = _build_fw_asr_command(
+                wav_file, output_srt, model_name, language, max_chars=max_chars,
+            )
+            self.msg_queue.put("detail", _format_command(command))
+
+            def _on_fw_line(line, _key=task_key):
+                if not _key:
+                    return False
+                match = _FW_PROGRESS_RE.search(line)
+                if not match:
+                    return False
+                self.msg_queue.put_progress(
+                    ev='task_percent', key=_key,
+                    percent=_stage_percent('asr', int(match.group(1)) / 100.0),
+                )
+                return True
+
+            asr_proc, _unused = start_named_proc('fw_asr', command, _on_fw_line)
+            return_code = asr_proc.wait()
+            stop_named_proc('fw_asr')
+            if return_code != 0:
+                raise RuntimeError(f'faster-whisper exited with code {return_code}')
+            if not output_srt.is_file() or output_srt.stat().st_size == 0:
+                raise RuntimeError('faster-whisper did not produce a non-empty SRT file')
+            shutil.copyfile(output_srt, intermediate_srt)
+            if rewrite_as_utf8(intermediate_srt):
+                self.msg_queue.put(
+                    "detail",
+                    _('status_srt_encoding_repaired', file=os.path.basename(intermediate_srt)),
+                )
+            make_prompt(intermediate_srt, json_path)
+        finally:
+            stop_named_proc('fw_asr')
+            shutil.rmtree(work_dir, ignore_errors=True)
 
     def _release_translation_model_for_asr(self, asr_model_file, aligner_file):
         """ASR 要上 GPU 之前，若显存不够就把常驻的翻译模型先撤走。

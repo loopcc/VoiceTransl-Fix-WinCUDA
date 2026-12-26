@@ -1678,6 +1678,63 @@ foreach ($d in 'llama','crispasr') {
 
 ---
 
+### 1.41 新增 faster-whisper（CTranslate2）听写引擎：支持 faster-whisper-large-v3 与 turbo
+
+- **发布状态**：仅本地 + 安装版（已部署并实测），未推线上。
+- **需求**（2026-12-26 18:26）：用户实测 ggml-large-v3.bin（whisper.cpp 旧 ggml 版）慢到不可用，要求接入
+  faster-whisper-large-v3 和 turbo 两个 CTranslate2 模型，识别速度更快。
+- **背景/证据**：
+  - 现有 crispasr 0.8.60 的 `--backend whisper` 只吃 whisper.cpp 旧 ggml 格式（文件头 `lmgg`，且连标准 GGUF
+    都报 `bad magic`，见 12-26 排查记录）；Systran/faster-whisper-large-v3 的 `model.bin` 是 CTranslate2
+    格式（目录型：model.bin + config.json + tokenizer.json + vocabulary.json + preprocessor_config.json），
+    必须由 ctranslate2/faster_whisper 运行时执行。
+  - 实测本机 RTX 4080S：130s 日语音频，CT2 turbo `float16` transcribe 1.2~1.6s（约 66~86x 实时，含模型
+    加载约 40x），CT2 large-v3 约 14.3x 实时（3 小时片约 12~13 分钟）；同片 whisper.cpp turbo 42x、Haas v1.5 只覆盖 15%。
+- **改动**：
+  - 新增独立 worker `fw_asr.py`（+ `fw_asr.spec` → `fw_asr/fw_asr.exe`，onedir 294 MB）：
+    - 读取 16k 单声道 wav → faster_whisper `WhisperModel(..., local_files_only=True)`，按
+      `cuda/float16 → cuda/int8_float16 → cuda/int8 → cpu/int8` 逐级回退；默认 `vad_filter=True`
+      （用 faster_whisper 自带的 silero VAD，实测 0–60s 纯音乐段不再幻觉「ご視聴ありがとうございました」），
+      `condition_on_previous_text=False`，beam_size=5；
+    - 输出与 crispasr 同格式 SRT（UTF-8 无 BOM），超长句按标点/最大字数（ja/zh/ko 48，其它 96）切分并按字数比例分配时间；
+    - stdout 进度行 `FWASR_PROGRESS 37%`；`_setup_dll_paths()` 把 `crispasr/`（cublas64_12/cublasLt64_12/cudart64_12）
+      加入 DLL 搜索目录（ctranslate2 的 `cudnn64_9.dll` 随 wheel 在包目录内）。
+  - `app.py`：
+    - 新常量 `_FW_ASR_CMD`、`FW_MODEL_ROOT=Path('faster_whisper')/'models'`；新增 `_is_faster_whisper_model()`
+      / `_list_faster_whisper_models()` / `_list_asr_models()`，听写模型下拉框与刷新改为 gguf + 目录型模型合集；
+    - `_recommended_backend_for_model()` 对目录型模型返回 `'faster-whisper'`（界面自动补进后端下拉框）；
+    - `_process_single_audio()` 入口分流：目录型模型走新方法 `_process_single_audio_fw()`（起 `fw_asr/fw_asr`
+      子进程、解析 `FWASR_PROGRESS` 折算进度、校验 SRT 非空、`rewrite_as_utf8` + `make_prompt`，下游翻译零改动）；
+      不复制音频（Python 原生支持中文路径，省一次 3 小时 wav 拷贝）；显存让位复用 `_release_translation_model_for_asr`，
+      `_model_mb()` 支持按目录求和；
+    - 「测试听写」也支持目录型模型（跳过对齐器与 firerad VAD 检查）；
+    - 模型目录新增 `asr-fw-large-v3`（Systran/faster-whisper-large-v3）与 `asr-fw-turbo`
+      （mobiuslabsgmbh/faster-whisper-large-v3-turbo），`MODEL_CATALOG` 新增 `'files': [(文件名, 字节数), ...]`
+      多文件 schema；`model_path()` 指向 `<dir>/<name>/model.bin`，`model_present()` 逐文件精确校验；
+      `download_catalog_model()` 支持多文件顺序下载（跨文件累计进度、已存在且大小一致则跳过）；
+      `model_download_urls(key)` 对多文件模型返回 model.bin 地址，新增 `_download_urls_for_source()`；
+    - `_download_to()` 的 128KB 下限只对 `.gguf/.bin/.onnx` 生效（CT2 的 `configuration.json` 仅 64 字节，
+      原写法会被误判为断流；小文件由调用方按预期字节数校验）；
+    - 前端 `MODEL_LABELS` / `MODEL_DOWNLOAD_GROUPS['asr']` 增加两项（魔搭源国内直下，实测约 40 MB/s）。
+  - `app.spec` 运行时目录列表追加 `'fw_asr'`；`fw_asr.spec` excludes 掉 onnxruntime hook 拖进来的
+    pandas/scipy/numba/llvmlite/pydantic/hf_xet（体积 515 MB → 294 MB）。
+  - `requirements.txt` 追加 `faster-whisper`；新增 `tests/test_faster_whisper.py`（6 条）；同步
+    `tests/test_encoding_resilience.py`（多文件目录模型不要求 `.gguf` 后缀）与
+    `tests/test_model_settings_sync.py`（asr 类允许 `faster_whisper/models`）。
+- **验证**：
+  - 单测 208 项，仅剩既有环境性失败 6 项（`test_crispasr_workflow` 3 error+1 failure、`test_headless_skill`、
+    `test_utils`），新增 6 条全过。
+  - 打包：`fw_asr.spec` → `fw_asr/`（294 MB）；`app.spec --distpath dist_fw` → 3.7 GB；robocopy 覆盖安装版成功
+    （`fw_asr/fw_asr.exe` 19.9 MB 已落 `_internalw_asr\`）；模型拷入 `_internalaster_whisper\models\{faster-whisper-large-v3,-turbo}`（2.9 GB + 1.6 GB）。
+  - 安装版 `_internalw_asrw_asr.exe` 以相对模型路径跑 130s 样本：58 条，25~49x 实时（含加载），GPU 路径正常。
+  - 胶水端到端（`MainWorker._process_single_audio_fw` + 中文带空格路径 wav）：58 条 JSON，3.1s 完成。
+  - 全片 MIRD-268（2:59:45）安装版 worker + turbo：3107 条，用时 185.8s（58.0x 实时），覆盖语音 154.6 分钟（86.2%），
+    >10s 空白仅 11 分钟；对照：Haas v1.5 为 916 条/15.0%/133 分钟空白，whisper.cpp turbo 为 5490 条/85.5%（多出重复句）。
+    0–60s 纯音乐段无幻觉（直接从 57.33s 起识别）。large-v3 130s 样本 14.3x（推算全片约 12~13 分钟）。
+  - 样例字幕：`E://workspace//VoiceTransl//jobs//fwtest//full_turbo.srt`。
+
+---
+
 ## 五、自己构建
 
 ```bash
@@ -1691,6 +1748,7 @@ pip install -r requirements.txt
 
 python -m PyInstaller --clean --noconfirm translate.spec --distpath .
 python -m PyInstaller --clean --noconfirm separate.spec  --distpath .
+python -m PyInstaller --clean --noconfirm fw_asr.spec  --distpath .   # faster-whisper worker
 python -m PyInstaller --clean --noconfirm app.spec
 # 产物：dist/VoiceTransl/
 ```
