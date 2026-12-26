@@ -36,6 +36,9 @@
 >     报进度/速度/预估用时；模型下载优先魔搭国内源（Sakura v2 暂无国内镜像，仅 hf-mirror）。
 > 11. **进度面板**：子任务与总进度用时列按文案宽度自适应并右对齐，不再在右侧留大片空白；
 >     进度条只显示「已用时 / 总用时」（阶段区间百分比反推的预估误差太大，已取消）。
+> 12. **新增 faster-whisper（CTranslate2）听写引擎**：支持 `faster-whisper-large-v3` 与 `faster-whisper-large-v3-turbo`
+>     两个模型（放在 `faster_whisper/models/`，模型设置页可一键从魔搭下载）；实测更快、嘈杂带 BGM 素材覆盖更完整。
+>     旧的 whisper.cpp ggml 听写路径（`whisper-large-v3-*.gguf`）因同权重、纯属重复已下线，Haas / Qwen3-ASR 等其余听写模型保留。
 >
 > 详见 **[FIX_NOTES.md](FIX_NOTES.md)**（含根因、实测数据与模型下载地址/保存路径）。
 > 之所以单独发分支：上游修复这些问题的节奏较慢，而它们会直接影响成片字幕质量。
@@ -66,7 +69,7 @@ VoiceTransl聆译是一站式离线AI视频字幕生成和翻译软件，支持W
 * 支持多种输入格式，包括音频、视频、SRT字幕。
 * 支持多种输出格式，包括SRT字幕、LRC字幕。
 * 支持多种语言，包括日语，英语，韩语，俄语，法语。
-* 使用CrispASR的Haas-ja-v1.0（默认推荐）/ Qwen3-ASR与强制对齐工作流生成带时间轴字幕。
+* 使用 faster-whisper（large-v3 / turbo）与 CrispASR 的 Haas-ja / Qwen3-ASR 听写模型生成带时间轴字幕（模型设置自动切换后端）。
 * 支持VAD（语音活动检测），自动识别音频中的语音段落。
 * 支持字典功能，可以自定义翻译字典，替换输入输出。
 * 支持世界书/台本输入，可以自定义翻译参考资料。
