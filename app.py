@@ -481,18 +481,6 @@ MODEL_CATALOG = {
         'bytes': 1490915200,
         'min_vram_mb': 0,
     },
-    # Whisper large-v3-turbo 多语言版（99 种语言）：CrispASR 的 whisper 后端吃 whisper.cpp
-    # 的 ggml 格式，模型目录里的文件名保持与本地既有文件一致的 whisper-large-v3-turbo-F16.gguf，
-    # 下载源文件名则是 ggerganov/whisper.cpp 的 ggml-large-v3-turbo.bin。
-    'asr-whisper-turbo-f16': {
-        'file': 'whisper-large-v3-turbo-F16.gguf',
-        'url_file': 'ggml-large-v3-turbo.bin',
-        'dir': 'crispasr',
-        'repo': 'ggerganov/whisper.cpp',
-        'ms_repo': 'mysteriov/whisper.cpp',
-        'bytes': 1624555275,
-        'min_vram_mb': 0,
-    },
     # Faster-Whisper（CTranslate2）版 Whisper：模型是目录（model.bin + config.json +
     # tokenizer.json + vocabulary.json + preprocessor_config.json），放在
     # faster_whisper/models/<目录名>/，由独立的 fw_asr worker 执行，比 whisper.cpp
@@ -590,7 +578,6 @@ MODEL_LABELS = {
     'asr-q4': ('Qwen3-ASR 1.7B 日文动画 · q4_k · 擅长日语动画/游戏', 1.5),
     'asr-qwen3-q8': ('Qwen3-ASR 1.7B 多语言 · q8_0 · 擅长 30 种语言+22 种中文方言', 2.5),
     'asr-qwen3-q4': ('Qwen3-ASR 1.7B 多语言 · q4_k · 擅长 30 种语言+22 种中文方言', 1.5),
-    'asr-whisper-turbo-f16': ('Whisper large-v3-turbo · F16 · 擅长约 99 种语言（小语种兜底）', 1.6),
     'asr-fw-large-v3': ('Faster-Whisper large-v3 · CTranslate2 f16 · 多语言精度最高（约 14x 实时）', 2.9),
     'asr-fw-turbo': ('Faster-Whisper large-v3-turbo · CTranslate2 f16 · 多语言、速度快（约 40x 实时）', 1.5),
     'asr-haas-f16': ('Haas-ja-v1.0 日语专家 · f16', 1.2),
@@ -608,7 +595,6 @@ MODEL_DOWNLOAD_GROUPS = {
         'asr-haas-v15-f16',
         'asr-fw-turbo',
         'asr-fw-large-v3',
-        'asr-whisper-turbo-f16',
         'asr-qwen3-q8',
         'asr-qwen3-q4',
         'asr-q8',
@@ -1032,8 +1018,6 @@ def _recommended_backend_for_model(model_file):
         return 'haas'
     if 'qwen3-asr' in name:
         return 'qwen3-1.7b'
-    if 'whisper' in name:
-        return 'whisper'
     if 'parakeet' in name:
         return 'parakeet'
     if 'canary' in name:
