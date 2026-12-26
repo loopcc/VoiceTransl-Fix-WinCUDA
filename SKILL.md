@@ -259,7 +259,7 @@ if ($LASTEXITCODE -ne 0) { throw '目标字幕导出失败' }
 if ($LASTEXITCODE -ne 0) { throw '双语字幕导出或时间轴检查失败' }
 # 按所需格式选择；无需全部导出：
 # & $Py $Helper export -i $SourceJson --format lrc -o "$Job\source.orig.lrc"
-# & $Py $Helper export -i $TargetJson --format lrc -o "$Job\source.lrc"
+# & $Py $Helper export -i $TargetJson --format lrc -o "$Job\source.tg.lrc"
 # & $Py $Helper export -i $TargetJson --original $SourceJson --format lrc -o "$Job\source.combine.lrc"
 ```
 

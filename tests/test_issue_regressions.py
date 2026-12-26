@@ -223,6 +223,64 @@ class SubtitleOutputTests(unittest.TestCase):
             self.assertEqual(combined.count('target'), 2)
             self.assertIn('[10:01.000] target1', combined)
 
+    def test_translated_filenames_include_target_language_code(self):
+        import app
+        self.assertEqual(app.target_lang_file_code('zh-cn'), 'zh')
+        self.assertEqual(app.target_lang_file_code('zh-tw'), 'zh-tw')
+        self.assertEqual(app.target_lang_file_code('ja'), 'ja')
+        # 默认不勾选：旧规则 .tg.srt；勾选后按目标语言 .zh.srt
+        self.assertEqual(app.translated_suffix('zh-cn', '.srt'), '.tg.srt')
+        self.assertEqual(app.translated_suffix('zh-cn', '.srt', True), '.zh.srt')
+        self.assertEqual(app.translated_suffix('ja', '.lrc', True), '.ja.lrc')
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = root / 'workspace'
+            (workspace / 'gt_output').mkdir(parents=True)
+            (root / 'input.srt').write_text('1\n00:00:01,000 --> 00:00:02,000\n原文\n\n', encoding='utf-8')
+            (root / 'input.orig.lrc').write_text('[00:01.000]原文\n', encoding='utf-8')
+            (workspace / 'gt_output/input.json').write_text(
+                json.dumps([{'start': 1, 'end': 2, 'message': '訳文'}]), encoding='utf-8')
+            # 不勾选：仍是 xxx.tg.srt
+            ConcurrentTranslationPool._generate_output_impl(
+                'input.json', str(root / 'input'), str(root), '双语SRT', str(workspace),
+                target_lang='ja', name_by_target_lang=False)
+            self.assertTrue((root / 'input.tg.srt').is_file())
+            self.assertTrue((root / 'input.combine.srt').is_file())
+            self.assertFalse((root / 'input.ja.srt').exists())
+            (root / 'input.tg.srt').unlink()
+            (root / 'input.combine.srt').unlink()
+            # 勾选：xxx.zh.srt
+            ConcurrentTranslationPool._generate_output_impl(
+                'input.json', str(root / 'input'), str(root), '双语SRT', str(workspace),
+                target_lang='zh-cn', name_by_target_lang=True)
+            self.assertTrue((root / 'input.zh.srt').is_file())
+            self.assertTrue((root / 'input.combine.srt').is_file())
+            self.assertFalse((root / 'input.tg.srt').exists())
+            # LRC 同样：默认 .tg.lrc，勾选后 .en.lrc
+            ConcurrentTranslationPool._generate_output_impl(
+                'input.json', str(root / 'input'), str(root), '双语LRC', str(workspace))
+            self.assertTrue((root / 'input.tg.lrc').is_file())
+            self.assertFalse((root / 'input.lrc').exists())
+            (root / 'input.tg.lrc').unlink()
+            ConcurrentTranslationPool._generate_output_impl(
+                'input.json', str(root / 'input'), str(root), '双语LRC', str(workspace),
+                target_lang='en', name_by_target_lang=True)
+            self.assertTrue((root / 'input.en.lrc').is_file())
+            self.assertTrue((root / 'input.combine.lrc').is_file())
+            # 分段合并：按开关输出 final.tg.srt / final.ja.srt
+            seg = root / 'seg_0000.16k.wav'
+            seg.write_bytes(b'x')
+            (root / 'seg_0000.16k.srt').write_text('1\n00:00:01,000 --> 00:00:02,000\n原文\n\n', encoding='utf-8')
+            (root / 'seg_0000.16k.tg.srt').write_text('1\n00:00:01,000 --> 00:00:02,000\ntext\n\n', encoding='utf-8')
+            MainWorker._merge_segment_translations(
+                None, [str(seg)], [], 'final', '', str(root), '目标SRT', 600, 'ja', False)
+            self.assertTrue((root / 'final.tg.srt').is_file())
+            self.assertFalse((root / 'final.ja.srt').exists())
+            (root / 'seg_0000.16k.ja.srt').write_text('1\n00:00:01,000 --> 00:00:02,000\ntext\n\n', encoding='utf-8')
+            MainWorker._merge_segment_translations(
+                None, [str(seg)], [], 'final', '', str(root), '目标SRT', 600, 'ja', True)
+            self.assertTrue((root / 'final.ja.srt').is_file())
+
 
 if __name__ == '__main__':
     unittest.main()

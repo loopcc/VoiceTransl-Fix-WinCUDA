@@ -1,4 +1,4 @@
-import sys, asyncio, traceback
+import re, sys, asyncio, traceback
 from opencc import OpenCC
 from typing import Optional
 from random import choice
@@ -20,6 +20,60 @@ from GalTransl.Backend.Prompts import (
     GalTransl_TRANS_PROMPT_V3,
 )
 from GalTransl.TerminalOutput import should_print_translation_logs
+
+
+# Sakura v2.0（Qwen3 v2.x）与 v1.x 的请求格式差异（见官方README）：
+#   1) 训练时删除了 system prompt，模板不再需要 system 消息；
+#   2) 前文翻译必须按「user=前文原文 / assistant=前文译文」成对给出。
+# 若沿用 GalTransl 旧写法（system + user "(上轮翻译请求)" + assistant 仅译文），
+# v2 会把上一轮译文当作要复读的答案，导致整批输出上一批译文 / 行数不一致。
+_SAKURA_V2_MODEL_RE = re.compile(r'(?:^|[-_])v2(?=$|[-_.])')
+
+
+def is_sakura_v2_model(model_name: str) -> bool:
+    """文件名是否为 Sakura v2.x 系列（如 sakura-14b-qwen3-v2.0beta1-q6k.gguf）。"""
+    name = str(model_name or '').lower()
+    if 'sakura' not in name:
+        return False
+    return bool(_SAKURA_V2_MODEL_RE.search(name))
+
+
+def format_sakura_input_line(trans: CSentense) -> str:
+    """把一句原文格式化成送给模型的输入行（换行转义 + 说话人包裹）。"""
+    tmp_text = trans.post_jp.replace("\r\n", "\\n").replace("\n", "\\n")
+    speaker_name = trans.get_speaker_name()
+    if speaker_name != "":
+        tmp_text = f"{speaker_name}「{tmp_text}」"
+    return tmp_text
+
+
+def build_sakura_messages(
+    model_name: str,
+    system_prompt: str,
+    prompt_req: str,
+    last_translation: str = "",
+    history_src: str = "",
+    history_zh: str = "",
+    legacy_history: bool = True,
+):
+    """按模型版本构造对话消息。
+
+    - v2.x：不发送 system prompt；历史为成对消息 user(前文原文) + assistant(前文译文)。
+    - v1.x 及旧模型：保持原写法——system prompt + 可选 "(上轮翻译请求)" 占位历史。
+    """
+    if is_sakura_v2_model(model_name):
+        messages = []
+        if history_src and history_zh:
+            messages.append({"role": "user", "content": history_src})
+            messages.append({"role": "assistant", "content": history_zh})
+        messages.append({"role": "user", "content": prompt_req})
+        return messages
+    messages = [{"role": "system", "content": system_prompt}]
+    if legacy_history and last_translation:
+        messages.append({"role": "user", "content": "(上轮翻译请求)"})
+        messages.append({"role": "assistant", "content": last_translation})
+    messages.append({"role": "user", "content": prompt_req})
+    return messages
 
 
 class CSakuraTranslate(BaseTranslate):
@@ -121,11 +175,7 @@ class CSakuraTranslate(BaseTranslate):
         line_lens = []
         idx_tip = self._build_idx_tip(trans_list)
         for i, trans in enumerate(trans_list):
-            tmp_text = trans.post_jp.replace("\r\n", "\\n").replace("\n", "\\n")
-            speaker_name=trans.get_speaker_name()
-
-            if speaker_name != "":
-                tmp_text = f"{speaker_name}「{tmp_text}」"
+            tmp_text = format_sakura_input_line(trans)
             input_list.append(tmp_text)
             _, count = find_most_repeated_substring(tmp_text)
             max_repeat = max(max_repeat, count)
@@ -148,12 +198,30 @@ class CSakuraTranslate(BaseTranslate):
                 history = f"历史翻译：{last_translation}\n"
             prompt_req = prompt_req.replace("[History]", history)
 
-        messages = []
-        messages.append({"role": "system", "content": self.system_prompt})
-        if "sakura" in self.eng_type and last_translation:
-            messages.append({"role": "user", "content": "(上轮翻译请求)"})
-            messages.append({"role": "assistant", "content": last_translation})
-        messages.append({"role": "user", "content": prompt_req})
+        history_src = ""
+        history_zh = ""
+        if is_sakura_v2_model(self.model_name):
+            # v2 前文必须同时给原文与译文；取上下文窗口内已成功翻译的句子
+            context_items = self._collect_restore_context_items(
+                trans_list, self.contextNum
+            )
+            if context_items:
+                history_src = "\n".join(
+                    format_sakura_input_line(item) for item in context_items
+                )
+                history_zh = "\n".join(
+                    self._format_restore_context_line(item) for item in context_items
+                )
+
+        messages = build_sakura_messages(
+            self.model_name,
+            self.system_prompt,
+            prompt_req,
+            last_translation=last_translation,
+            history_src=history_src,
+            history_zh=history_zh,
+            legacy_history="sakura" in self.eng_type,
+        )
 
         while True:  # 一直循环，直到得到数据
             self._check_stop_requested()
