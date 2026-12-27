@@ -38,7 +38,7 @@
 >     进度条只显示「已用时 / 总用时」（阶段区间百分比反推的预估误差太大，已取消）。
 > 12. **新增 faster-whisper（CTranslate2）听写引擎，且 `faster-whisper-large-v3` 与 `faster-whisper-large-v3-turbo` 都已经过针对性精调**：
 >     模型放 `crispasr/faster_whisper/models/`，模型设置页可一键从魔搭下载；**不是直接套原版 faster-whisper**——
->     在 `fw_asr` worker 里固定关闭 Silero VAD（原版默认开启会吞掉持续气声/低语并并成几分钟长条，同一片段实测 938 条→451 条）、
+>     在 `fw_asr` worker 里固定关闭 Silero VAD（原版默认开启会吞掉持续气声/低语并并成几分钟长条，测试片源实测 938 条→451 条）、
 >     增加整窗静音幻听清理（30s 套话）、被幻听吞掉的真台词独立重解码恢复、1s 级连续复读合并、单条极端重复压缩
 >     （极端重复的字词压到 ≤4 连），默认即干净可用；实测更快、嘈杂带 BGM 素材覆盖更完整。
 >     旧的 whisper.cpp ggml 听写路径（`whisper-large-v3-*.gguf`）因同权重、纯属重复已下线，Haas / Qwen3-ASR 等其余听写模型保留。
