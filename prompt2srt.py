@@ -1,6 +1,7 @@
 import json, argparse
 
 from datetime import timedelta
+from repetition_clean import collapse_repetitions
 def format_result(result):
     seconds = int(result)
     mm, ss = divmod(seconds, 60)
@@ -22,7 +23,7 @@ def make_srt(input_file, output_file):
         for i, d in enumerate(data):
             print(i+1, file=f)
             print(format_result(d["start"])+" --> "+format_result(d["end"]),file=f)
-            print(d["message"], file=f)
+            print(collapse_repetitions(d["message"]), file=f)
             print("", file=f)
         
 def make_lrc(input_file, output_file):
@@ -31,7 +32,7 @@ def make_lrc(input_file, output_file):
 
     with open(output_file, 'w', encoding="utf-8") as f:
         for i, d in enumerate(data):
-            print("["+format_result_lrc(d["start"])+"] "+d["message"], file=f)
+            print("["+format_result_lrc(d["start"])+"] "+collapse_repetitions(d["message"]), file=f)
 
 def merge_lrc_files(input_files, output_file, duration=0):
     lines = []

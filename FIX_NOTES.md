@@ -1646,6 +1646,17 @@ VoiceTransl/
 - ASR：日文番剧/AV 用 `qwen3-asr-1.7b-ja-anime-q8_0.gguf` + `qwen3-forced-aligner-0.6b-f16.gguf`
 - ASR 与翻译不会同时驻留显存，可以都用大个的
 
+### 3.5 faster-whisper（CT2）模型 → 放到 `_internal/crispasr/faster_whisper/models/`
+
+| 目录名 | 大小 | 说明 | 来源 |
+| --- | --- | --- | --- |
+| `faster-whisper-large-v3` | 2.9 GB | large-v3 的 CTranslate2 版（精度优先） | [Systran/faster-whisper-large-v3](https://huggingface.co/Systran/faster-whisper-large-v3) |
+| `faster-whisper-large-v3-turbo` | 1.6 GB | turbo 版（速度优先） | [mobiuslabsgmbh/faster-whisper-large-v3-turbo](https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo) |
+
+目录型模型（含 `model.bin` + 若干 json），由 `fw_asr` worker 执行；模型设置页可一键从魔搭下载。
+2026-12-27 起从 `_internal/faster_whisper/models/` 迁到这里，与 gguf 统一管理；旧目录在程序启动时由
+`_migrate_legacy_fw_models()` 自动搬过来（只搬新目录里没有的模型，不覆盖已有文件）。
+
 ---
 
 ## 四、安装 / 从旧版升级
@@ -1787,6 +1798,219 @@ foreach ($d in 'llama','crispasr') {
     （`test_crispasr_workflow` 3 error + 1 failure、`test_utils` 缺 tkinter/turtle），无新增失败。
 - **安装版说明**：用户 18:59 起正在跑 测试片源 翻译任务，`VoiceTransl.exe` 被占用，未在任务运行中覆盖安装目录；
   安装目录当前是 18:57 部署的 `dist_fw2`（功能与最终版一致，仅 `fw_asr` 为 294 MB 旧包体），待任务结束/关闭程序后可再同步 `dist_fw3`。
+
+### 1.44 4K 300% 缩放下窗口超出屏幕、进度行「当前任务/文件名」字号过小
+
+- **现象**（2026-12-26 20:31）：用户在 4K 屏上报「当前任务和文件名显示太小，界面又太大，窗口上面都点不到」。
+- **根因**：
+  1. 这台 4K 屏是 **300% 缩放**，Qt 看到的逻辑屏只有 1280×720、可用区域 1280×672；`_assemble_six_tab_layout()`
+     写死 `setMinimumSize(960, 700)` + `resize(1180, 820)`，`_center_widget_on_screen()` 又按 820 高居中，
+     结果外框落在 `y=-74`（顶部 74px 跑出屏幕），自绘标题栏点不到；Qt 随后把窗口压到 733 高但位置没修正。
+  2. 高 DPI 下 Qt 算出的 `QApplication` 默认字体实测只有 **3.0pt / 行高 4px**（`font()` 报 SimSun 3.0，
+     普通 QLabel 继承它）；进度行里 `current_tag`（当前任务：）和 `name_label`（文件名）没单独设字体，
+     继承后几乎看不见。旁边 `state_label` / 百分比 / 用时写了 `9pt`（行高 12px）、全局标签用 qfluentwidgets
+     `BodyLabel`（14px / 行高 19px），所以只有这两处特别小。
+- **证据**（本机实测，`screen availableGeometry=1280x672, dpr=3.0`）：
+  - 改前：`window size 1180x733, frame (50,-74,1180,733)`；`current_tag/name_label pt=3.0 fmh=4`。
+  - 改后：`window size 1180x648, frame (50,12,1180,648)`；`current_tag/name_label px=14 fmh=19`；
+    安装版 `VoiceTransl.exe` 实跑物理窗口 `(150,36)-(3690,1980)` / 3540×1944，顶边 36px 在屏内。
+- **改动**（`app.py`）：
+  - 新增 `_available_screen_geometry()` / `_fit_window_to_screen()`：按所在屏可用区域（扣任务栏和 12px 边距）
+    收紧初始尺寸与最小尺寸（4K300% 下 1180×820 → 1180×648，最小 960×700 → 960×560），
+    `_assemble_six_tab_layout()` 与 `_center_on_screen()` 都调用；`_center_widget_on_screen()` 追加越界夹取，
+    窗口比屏幕大时也把上/左边缘拉回可用区域。
+  - 新增 `_ensure_readable_default_font()`：默认字体行高 < 10px 时改成 qfluentwidgets 正文同款 14px
+    （Segoe UI / Microsoft YaHei UI / Microsoft YaHei），在 `MainWindow.__init__` 与 `main()` 各调一次。
+  - `TaskProgressRow`：`current_tag` 用 `getFont(14, Bold)`、`name_label` 用 `getFont(14)`，标签宽 74→78；
+    行高常量 `PROGRESS_ROW_HEIGHT=26`（`_fit_list_height` 按它算滚动区高度，行 `setMinimumHeight`）。
+  - 欢迎页 `_make_split_tab(..., scrollable=False)` 改回可滚动，窗口变矮后右侧按钮不再被截断。
+- **验证**：
+  - 新增 `tests/test_model_settings_sync.py` 3 条（超大窗口被收进可用区域、越界时顶/左边缘在屏内、
+    3pt 小字体被换成可读字体）；全量 211 条仅剩既有 6 条环境性失败。
+  - 离屏/实屏截图确认进度行文字与标题同高、全部区块可见。
+  - 打包 `dist_dpi`（EXIT=0）→ robocopy `/E /XD cache project /XF gui_settings.yaml` 覆盖安装版
+    （4960 文件 0 失败，配置/模型保留）；部署 `VoiceTransl.exe` SHA256
+    `2018a91da8194dd0bce8db4e2da14fe454e2bf15533e46b6dcca94b4ea61b387` 与构建产物一致；
+    归档含 `_fit_window_to_screen` / `_ensure_readable_default_font` / `PROGRESS_ROW_HEIGHT`，
+    安装版启动 12s 存活并实测窗口矩形如上。
+
+### 1.45 faster-whisper 默认关闭 Silero VAD（修复大量漏句）+ CT2 模型迁到 `crispasr/faster_whisper/models/`
+
+- **现象**（2026-12-27）：同一片（测试片源）`faster-whisper-large-v3` 译文 451 条 / 3692 字，`haas-ja-v1.5` 938 条 / 6062 字；
+  fw 里 158 条字幕超过 10s（最长一条 236.2s：`05:12 → 09:08` 只有一句极短重复词），230 条纯拟声/语气词只剩 5 条，
+  还丢了若干真实台词（含短句对白）；时间轴 94.7% 被字幕覆盖（haas 19.1%）。
+- **根因**：`fw_asr.py` 的 `transcribe()` 默认 `vad_filter=True`（Silero VAD）。VAD 把持续气声/低语/带 BGM 的人声当非语音切掉，
+  并把连续发声并成几分钟的大 chunk；Whisper 对整块只解出一句台词，segment 起止取 chunk 边界 → 一条字幕横跨数分钟，
+  块内其它台词随块一起丢。叠加 Whisper 本身的 `no_speech_threshold=0.6` / `log_prob_threshold=-1.0` 对非语音窗口直接跳过。
+  haas-ja-v1.5 是帧对齐 transducer（听到声音就出字、保留静音间隔），所以不丢。翻译阶段只是把漏句结果原样带下来
+  （fw 里的「银色的和金色的都来吧」「播放失败了」「引擎变得更猛烈了」是上游错听/幻觉 + 长 chunk 上下文被压扁后的二次错译）。
+- **证据**（本机实测）：
+  - 两份 SRT 统计：haas 938 条 / 时长中位 1.20s / 最长 23.0s / 纯拟声 230 条 / 6062 字 / 覆盖 19.1%（>1s 间隙 787 处）；
+    fw 451 条 / 中位 5.93s / 最长 236.2s / 纯拟声 5 条 / 3692 字 / 覆盖 94.7%（>1s 间隙仅 49 处，几乎条条首尾相接）。
+  - 同一 5:00–10:00 片段（300s，安装版 `fw_asr.exe` + large-v3）：默认（VAD 开）只出 5 条，其中一条 `12.12 → 278.94`
+    （266.8s）只有一句短词；`--no-vad` 出 25 条，找回「あー美味しい」等真实台词
+    和「あっ あっ」等拟声（同时多出 2 条「おやすみなさい」幻觉）。
+- **改动**：
+  - `fw_asr.py`：`vad_filter=False` 固定（无开关），删除 `--no-vad` 参数；文档字符串同步。
+  - `fw_asr.spec`：`collect_data_files('faster_whisper')` 保留（onnx 仍打进包，只是默认不用）。
+  - `app.py`：`FW_MODEL_ROOT = Path('crispasr') / 'faster_whisper' / 'models'`；`MODEL_CATALOG` 的 `asr-fw-large-v3` /
+    `asr-fw-turbo` 的 `dir` 改为 `crispasr/faster_whisper/models`；新增 `FW_MODEL_ROOT_LEGACY` 与
+    `_migrate_legacy_fw_models()`（启动时把旧 `faster_whisper/models/<模型>/` 搬到新目录，已存在则跳过，搬完清理空目录），
+    在 `__main__` 里 `os.makedirs('project/cache')` 之后调用。
+  - `tests/test_faster_whisper.py`：`dir` 断言改为新路径；新增 3 条（旧目录迁移、已有新模型不被覆盖、worker 默认
+    `vad_filter=False` 且 parser 无 `--no-vad`）。`tests/test_model_settings_sync.py`：`expected_dirs` 改为
+    `{'crispasr', 'crispasr/faster_whisper/models'}`。
+- **验证**：
+  - 单测：全量 214 条仅剩既有 6 条环境性失败（`test_faster_whisper.py` 9 条全过，新增 3 条全过）。
+  - 安装目录模型搬到 `E:\Program\VoiceTransl\_internal\crispasr\faster_whisper\models\{faster-whisper-large-v3,-turbo}`，
+    旧 `_internal\faster_whisper` 已删除；重打包 `fw_asr` + `app.spec`（`dist_vadfix`，EXIT=0）后 robocopy
+    `/E /XD cache project /XF gui_settings.yaml` 覆盖安装版（4960 文件 0 失败）。
+  - 安装版 `fw_asr.exe` 重跑同一 300s 片段（不带任何 VAD 参数）：输出 21 条（不再有一条跨 4 分钟的长条），
+    耗时 13.4s（22.3x 实时）；「あー美味しい」「ああ 旦那さん すごい」等都在。
+  - 已知残留：VAD 关闭后 Whisper 在纯气声段仍可能幻觉出整句（实测出现 2 次「おやすみなさい」），属 Whisper 本身局限；
+    这类日语素材仍建议默认用 haas-ja-v1.5。
+
+### 1.46 faster-whisper 关闭 VAD 后的幻听/复读清理（整窗套话 + 1 秒级连续复读）
+
+- **现象**（2026-12-27，测试片源 / `faster-whisper-large-v3-turbo` / 126 分钟 / 关 VAD 后首份产出）：1715 条字幕里
+  「ご視聴ありがとうございました」出现 13 次、每条恰好 30.0s（0:00–3:30 七连、1:03:42–1:06:12 五连、2:06:12 片尾 1 条，
+  合计约 6.5 分钟静音段被写成套话）；连续相同文本 53 组、多出 126 条，最长「ん?」11 连（0:36:19–0:36:30，每条 1.0s）、
+  「ん」10 连、「んー」7 连、「あー」6 连；1.0s 整的条目 165 条。译文 `测试片源.zh.srt` 同样带出 128 条连续重复、
+  「嗯」60 次，开场 7 条全译成「感谢您的观看」。对照 12-26 的旧版产物 旧版测试片源字幕（1241 条）只有 3 组连续重复。
+- **根因**：关掉 Silero VAD（1.45）后，整段静音/音乐/纯气声都会被送进 Whisper：
+  1. 一个 30s 窗口内没有语音时，Whisper 会按训练记忆输出固定套话（日语常见「ご視聴ありがとうございました」/
+     「おやすみなさい」/「音楽」），时间戳正好铺满 30.0s 窗口；
+  2. 只有气声/复读的窗口里，解码器按 1s 一步重复同一个短 token（「ん?」「ん」「あー」）。
+  实测解码参数治不了：同一片段（turbo）加 `repetition_penalty=1.15` 后 6×「ご視聴」照样在（0:00–3:45 片段），
+  还多出「ふぅん」3 连；再加 `no_repeat_ngram_size=3` 也还是 6×「ご視聴」；换 large-v3 同样 5×「ご視聴」+「音楽」。
+  这两类只能按结构后处理。
+- **改动**：
+  - `fw_asr.py`：新增 `_normalize_for_compare()`（去空白/标点）、常量与 `_clean_segments(segments)`；
+    规则① 丢整窗幻听：`时长 ≥ 25s 且 归一化文本 ≤ 25 字`；或 `时长 ≥ 10s 且命中套话表`
+    （ご視聴ありがとうございました / 最後までご視聴ありがとうございました / チャンネル登録(よろしく)お願いします / おやすみなさい）；
+    规则② 合并复读：相邻同文且间隔 ≤ 1.5s，≤4 字的 ≥2 连、长句 ≥3 连合并为一条（取首条起点、末条终点、首条文字）。
+    `main()` 先收集原始 segment → `_clean_segments()` → 再按 `_split_text()` 切分写 SRT（进度打印仍按原始 segment）。
+  - `tests/test_faster_whisper.py`：新增 `FwAsrSegmentCleanTests` 4 条 + worker 端到端 1 条。
+- **验证**：
+  - 全量单测 219 条：新增 5 条全过；仅剩既有 6 条环境性失败（crispasr 样例模型不在源码树等）。
+  - 重打 `fw_asr.spec`（EXIT=0）→ robocopy 覆盖 `_internal\fw_asr`（EXE SHA256 一致 15fa508f…）；
+    安装版实跑截段：0:00–3:45 片段 13 条（6×ご視聴）→ 7 条（0×ご視聴，真实台词 7 条完整）；
+    1:03:20–1:06:40 片段 9 条（5×ご視聴）→ 3 条（0×ご視聴）。
+  - 测试片源 全片离线套用：1715 → 1601 条（丢 13 条 30s 幻听；合并 37 组 / 101 条复读）；
+    `ご視聴` 剩 0 条，首条真实台词仍在 3:30；36:19–36:30 的 11 连「ん?」合并为一条 `00:36:19,880 --> 00:36:30,880`。
+  - 清理版副本：`C:\Users\cmdle\Desktop\测试片源.dedup.srt`（日文）、`I:\LTX破解\测试片源.zh.dedup.srt`（中文，按同一下标映射，
+    1715↔1715 时间戳零偏差；原文件未改）。
+
+### 1.47 fw_asr 整窗幻听单独重解码，找回被幻听窗吞掉的真实台词
+
+- **现象**（2026-12-27）：1.46 的清理把整窗幻听连内容一起丢后，测试片源 的 0:00–3:30 没有任何字幕、首条落在 3:30；
+  对照 haas 在 3:13–3:28 有 4 句实义台词（内容略）。
+- **根因**：整片解码时 0:00–3:30 连续 7 个 30s 窗口被「ご視聴ありがとうございました」占满，其中最后一个窗口（180–210s）
+  末尾其实压着真实语音；清理按「整窗幻听」把窗口连同真语音一起丢掉。控制实验（`asr_test/exp_recover.py`）：把 180–210s
+  切片单独喂给 turbo 能解出「（数句真实台词，内容略）」；单独解码 0–180s 与 1:03:42–1:06:12 各窗仍是套话 → 重试只会丢掉，不会误留。
+- **改动**（`fw_asr.py`）：
+  - 抽出 `_is_silence_hallucination(start,end,norm)`（整窗/套话两条规则共用）与 `_hallucination_spans(segments)`；
+  - 新增 `_recover_hallucinated_spans(model, audio, sample_rate, spans, transcribe_kwargs)`：对每个被丢窗（2s ≤ 时长 ≤ 45s、
+    累计重试 ≤ 600s）切出 `audio[first:last]` 调 `model.transcribe(**transcribe_kwargs)`，偏移加回窗起点，再过 `_clean_segments()`；
+  - `main()` 用 `transcribe_kwargs` 字典复用参数（vad_filter=False 等），清理后调用恢复，按起点排序并回；日志多一行
+    `fw_asr: cleaned hallucination_spans=N recovered=M`。
+  - `tests/test_faster_whisper.py`：新增 `FwAsrHallucinationRecoveryTests` 2 条（重解码恢复、span 识别）；
+    worker 端到端测试改为 35s wav + FakeModel 按音频长度区分主干/切片，断言恢复的「本物の台詞です」出现。
+- **验证**：
+  - 全量单测 221 条：新增 2 条全过，仅剩既有 6 条环境性失败。
+  - 重打 `fw_asr.spec`（EXIT=0，`fw_asr.exe` SHA256 前缀 `e517a92b…`）→ robocopy 覆盖 `_internal\fw_asr`，哈希一致。
+  - 安装版重跑 测试片源 全片（`kymi_turbo_v2.srt`）：`hallucination_spans=14 recovered=6`，1603 条（上版 1550），
+    首条 3:00（恢复出 6 条真实台词），`ご視聴` 0 条，95.1s（79.7x）；haas 实义句在 turbo 无对应（±5s）5→4 条，
+    剩余 4 条均是「呵呵 / 哧溜」拟声。
+  - 说明：turbo+float16+beam5 两次解码条数有 ±3% 波动（1550 vs 1603，1603 中 6 条来自恢复），属解码非严格确定性。
+
+### 1.48 单条字幕内部极端重复的压缩（ASR 输入侧 + 最终 SRT 输出侧）
+
+- **现象**（2026-12-27）：测试片源 最新 turbo 译文 测试片源的 turbo 译文 中
+  `#1317 01:48:06,520 --> 01:48:09,520` 是 191 个重复字；`#1510 02:02:58,280 --> 02:03:02,200` 是「啊啊啊啊啊啊啊啊 啊啊啊啊啊」；
+  全片扫出 7 处同字/同词连续 ≥8 次（哈哈×26、啊×8/×9、单字×191 等）。
+- **根因**：两层叠加。
+  1. ASR 端：Whisper 在持续发声段解码循环，单条吐重复 token（原文 16 字重复短词、
+     `ああああああああ あああああ` 14 字）；现有清理只处理跨条连续同文与整窗幻听，单条内部不算。
+  2. 翻译端：Sakura 遇到重复短词输入自己进入复读，把 16 字放大成 191 个重复字。
+- **改动**：
+  - 新增 `vt-final\repetition_clean.py`：`collapse_repetitions(text, max_repeat=4, max_repeat_separated=3)`；
+    ① 顿号/逗号/全半角空格分隔的同一短词连续 >3 次压到 3（「あ、あ、あ、あ…」→「あ、あ、あ」）；
+    ② 无分隔符的同一 1–6 字单元连续 >4 次压到 4（8 连压成 4 连，重复短词 5 连压成 4 连）；
+    4 连的自然表达（呵呵呵呵 / 喂喂喂喂 / 等等等等 / 不行不行不行不行）不动。
+  - `fw_asr._clean_segments()` 在幻听检查后、合入 kept 前对每条文本调用 `collapse_repetitions()`（含恢复段）；
+  - `prompt2srt.make_srt()` / `make_lrc()` 写盘前调用一次，兜住翻译模型自身复读；
+  - `tests/test_faster_whisper.py` 新增 `RepetitionCleanTests` 4 条。
+- **验证**：
+  - 全量单测 225 条：新增 4 条全过，仅剩既有 6 条环境性失败。
+  - 重打 `fw_asr.spec`（EXIT=0，`fw_asr.exe` `f0522bc6…`）→ `app.spec --distpath dist_repfix2`（EXIT=0，`VoiceTransl.exe` `3b5d0880…`）
+    → robocopy 覆盖安装版，哈希一致。
+  - 修复现有译文：从 `.bak` 重新按新规则处理 测试片源的 turbo 译文，改动 15 条：
+    #1317 单字重复 191 次 → 4 次，#1510 压到 4+4 次，#672 压到自然长度；
+    全文件扫「同字/词 ≥5 连」残留 0；原文件已备份为同名 `.bak`。
+
+### 1.49 标题栏图标高 DPI 修复（4K 300% 缩放图标偏右、左侧大片留白）
+
+- **现象**（2026-12-27 用户截图）：4K 300% 缩放下，主窗口原生标题栏最左侧空出约 40px，应用图标很小且靠在标题文字前，
+  比下方「欢迎界面」文字的左边（x≈32）还靠右；100% 缩放下正常。
+- **根因**：Qt5（PyQt5 的 Qt 5.15）Windows QPA 设置窗口图标时按 96 DPI 生成 `ICON_SMALL/ICON_BIG`，不随屏幕缩放放大；
+  Windows 11 在 300% 下按 48/96px 预留标题栏图标槽，QIcon 的 16px HICON 被缩小放进槽里，视觉上又小又偏右。
+  另外应用只设了 `AA_EnableHighDpiScaling`，没设 `Qt.AA_UseHighDpiPixmaps`，`QIcon` 的多尺寸 pixmap 不会被 Qt 采用。
+- **证据**（本机探针 `asr_test/icon_probe.py`，用 `SendMessageW(WM_GETICON)+GetIconInfo` 量 HICON 实际像素）：
+  - `QT_SCALE_FACTOR=3`、单 PNG `QIcon`：`{small:(16,16), big:(32,32)}`；
+  - 加上 `AA_UseHighDpiPixmaps`（即便仍是单 PNG）或再加多尺寸 pixmap：`{small:(48,48), big:(96,96)}`；
+  - 100% 下两种都是 `{16, 32}`，原有表现不变。
+- **改动**：
+  - `app.py` 新增 `_enable_high_dpi_attributes()`：在 `QApplication` 创建前同时 `setAttribute(AA_EnableHighDpiScaling)` /
+    `setAttribute(AA_UseHighDpiPixmaps)`，`__main__` 改调它；
+  - 新增 `_app_icon()`：`QIcon('icon.png')` 逐尺寸 `pixmap` 后 `addPixmap`（16/20/24/32/40/48/64/96/128/256），
+    `MainWindow.__init__` 改 `self.setWindowIcon(_app_icon())`（托盘、SplashScreen 共用 `windowIcon()`，一并受益）；
+  - `tests/test_model_settings_sync.py` 新增 `AppIconHighDpiTests` 2 条。
+- **验证**：全量单测 227 条：新增 2 条全过，仅剩既有 6 条环境性失败；`app.spec --distpath dist_iconfix`（EXIT=0，
+  `VoiceTransl.exe` `db955e5e…`）robocopy 覆盖安装版，与安装版哈希一致。视觉终验需用户在 4K 300% 屏重启程序确认；
+  若系统标题栏仍保留固定图标槽留白，下一步只能改自绘标题栏（暂未做，改动大）。
+
+### 1.50 标题栏左侧 46px 留白的真正修复（FluentWindow 硬编码 titleBar.move(46,0)）
+
+- **现象**：1.49 的图标高 DPI 改动部署后用户重启，标题栏左侧留白与图标位置「没有任何变化」。
+- **根因**：主窗口基类是 `qfluentwidgets.FluentWindow`（别名 `QMainWindow`），标题栏是自绘的 `FluentTitleBar`，不是系统标题栏。
+  `qfluentwidgets/window/fluent_window.py` 第 344-346 行：
+  `def resizeEvent(self, e): self.titleBar.move(46, 0); self.titleBar.resize(self.width()-46, self.titleBar.height())`
+  —— 46px 是给左侧 `NavigationInterface` 预留的。本程序在 `_assemble_six_tab_layout()` 里 `navigationInterface.hide()`
+  并改用顶部 TabBar，但 `hide()` 不改变 `FluentWindow.resizeEvent` 的硬编码，标题栏仍从 x=46 开始 → 左侧 46px 空白、
+  图标被整体右移到 x=46，而首个 Tab 文字在 x=25。
+- **证据**（off-screen 实例化最小 `FluentWindow`，`navigationInterface.hide()` 后量测）：
+  - `titleBar.geometry() == (46, 0, 754, 48)`（窗口 800 宽）；`iconLabel.mapTo(window)` x=46、`titleLabel` x=64；
+    resize 到 820 后仍是 `(46, 0, 774, 48)`。
+  - TabBar 布局：`root_layout` 左边距 10 + `TabBar.itemLayout` 边距 5 → TabItem x=15；`TabItem._drawText` 文字 rect.x=10
+    （无图标时 `QRectF(10, 0, ...)`）→ 文字左缘 x=25。
+- **改动**（`app.py`）：
+  - 新增 `TITLE_BAR_ICON_LEFT = 25` 与 `_align_fluent_title_bar(window)`：`bar.move(0,0)`、`bar.resize(window.width(), bar.height())`、
+    `bar.hBoxLayout.setContentsMargins(25, 0, 0, 0)`；
+  - `MainWindow.resizeEvent()` 在 `super().resizeEvent(event)` 之后调用它（压掉 FluentWindow 的 46 偏移，且在每次 resize 后保持）；
+  - `tests/test_model_settings_sync.py` 新增 1 条（titleBar.x==0、宽度=窗口宽、icon 全局 x==25、resize 后仍对齐）。
+  - 1.49 的 `AA_UseHighDpiPixmaps + _app_icon()` 保留（高 DPI 图标更清晰，对任务栏/托盘也有益），但不是留白的原因。
+- **验证**：全量单测 228 条，新增 1 条全过，仅剩既有 6 条环境性失败；`app.spec --distpath dist_tbfix`（EXIT=0，
+  `VoiceTransl.exe` `7e85217e…`）robocopy 覆盖安装版，哈希一致；离屏预览（tb_preview.py）标题栏图标落在 x=25，
+  与 TabItem 文字左缘一致。
+
+### 1.51 v1.32 beta5 发布：faster-whisper large-v3 / turbo 精调版 + 4K/标题栏修复统一上线
+
+- **版本**：`APP_VERSION = '1.32 beta5'`（窗口标题 `VoiceTransl 1.32 beta5`），同步 `tests/test_encoding_resilience.py` 断言、
+  `.github/workflows/build.yaml` 默认 tag、`vt-final/README.md` 当前版本与主要改动；`MODEL_LABELS` 中两个 CT2 模型标签改为
+  「精调版（无 VAD 吞句/幻听清理）」，`MODEL_CATALOG` 注释强调两个模型经过针对性精调。
+- **自 beta4 起的累计改动**（1.44–1.50 合并上线）：4K 300% 窗口收紧 + 字体兜底；faster-whisper 固定关闭 Silero VAD；
+  CT2 模型迁 `crispasr/faster_whisper/models/` 并自动迁移旧目录；整窗静音幻听与 1 秒级连续复读清理；幻听窗独立重解码找回真台词；
+  单条极端重复压缩（`repetition_clean.py`，fw_asr 与 prompt2srt 两端）；标题栏图标高 DPI 多尺寸与 46px 留白对齐修复。
+- **验证**：全量单测 228 条仅剩既有 6 条环境性失败；安装版 `fw_asr.exe` 哈希 `f0522bc6…` 一致；打包 `dist_beta5` 的 PYZ 归档核对含
+  `1.32 beta5`、`_align_fluent_title_bar`、`_migrate_legacy_fw_models`、`_app_icon`、`_fit_window_to_screen`、精调版标签与
+  `repetition_clean`（`prompt2srt` 引用 `collapse_repetitions`）。`dist_beta5` robocopy 覆盖安装版（`VoiceTransl.exe` `4f2c0663…` 一致）。
+- **发行包**：`archive/release-1.32-beta5/VoiceTransl-v1.32-beta5-win-cuda.zip`，4,965 条目 / 2,119,165,172 字节 /
+  SHA256 `c592e2188379c63b62c6688cc0060d50193dace74433ef7519e83099eaf53b90`，`testzip` 无坏块，含 `firered-vad.gguf` 与
+  `_internal/fw_asr/`，不含模型权重；GitHub Release `v1.32-beta5` 上传该资产。
+- **上游 PR #64**：`pr\` 克隆分支 `feat/1.32-beta` 提交 `4834145`（保留上游品牌写法：无 APP_VERSION/REPO_URL，`setWindowTitle`
+  仍用 `_('window_title')`，仓库链接指回上游），移植 fw_asr / prompt2srt / repetition_clean / app（4K、图标、标题栏、模型迁移）与测试；
+  分支全量 218 项仅剩既有 5 项环境性失败；PR 正文顶部新增 2026-12-27 更新段，状态 OPEN / MERGEABLE。
 
 ## 五、自己构建
 

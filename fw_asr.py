@@ -3,7 +3,7 @@
 主程序把它当外部进程调用，与 crispasr.exe 并列：
 
     fw_asr --model <CT2 模型目录> --input <16k 单声道 wav> --output <srt>
-           [--language ja|auto] [--max-chars 0] [--no-vad] [--beam-size 5]
+           [--language ja|auto] [--max-chars 0] [--beam-size 5]
            [--device auto] [--compute-type auto]
 
 约定：
@@ -14,10 +14,13 @@
 
 import argparse
 import os
+import re
 import sys
 import time
 import wave
 from pathlib import Path
+
+from repetition_clean import collapse_repetitions
 
 # 句末/句中断句标点（按优先级从高到低切）
 _SENTENCE_ENDS = '。！？!?…'
@@ -126,6 +129,129 @@ def _default_max_chars(language: str) -> int:
     return 48 if language in ('ja', 'zh', 'ko', 'yue') else 96
 
 
+# ---- 关闭 VAD 后的幻听/复读清理 -------------------------------------------------
+# Whisper 没有 VAD 时会把整段静音/音乐按 30s 窗口解成固定套话（日语常见
+# 「ご視聴ありがとうございました」等），或在只有持续发声的地方按 1s 一步复读
+# 同一个语气词（「ん?」×11、「ん」×10 …）。这两类都在转写后按结构规则清掉。
+_WINDOW_HALLUCINATION_MIN_DURATION = 25.0   # 接近 30s 窗口的整窗输出
+_WINDOW_HALLUCINATION_MAX_CHARS = 25        # 整窗只有很短一句 → 静音幻听
+_STOCK_PHRASE_MIN_DURATION = 10.0           # 套话至少占这么长才按幻听丢弃
+_STOCK_HALLUCINATION_PHRASES = (
+    'ご視聴ありがとうございました',
+    '最後までご視聴ありがとうございました',
+    'チャンネル登録よろしくお願いします',
+    'チャンネル登録お願いします',
+    'おやすみなさい',
+)
+_SHORT_LOOP_MAX_CHARS = 4                   # ≤4 字的连续重复至少 2 次就合并
+_LONG_LOOP_MIN_REPEATS = 3                  # 更长的句子连续重复 ≥3 次才合并
+_LOOP_MAX_GAP = 1.5                         # 连续重复之间允许的最大间隔（秒）
+_SAMPLE_RATE = 16000
+_RECOVERY_MAX_SPAN = 45.0                   # 单个幻听窗口单独重解码的长度上限（秒）
+_RECOVERY_MAX_TOTAL = 600.0                 # 整片重解码总时长上限（秒），防止长音乐片翻倍耗时
+
+
+def _normalize_for_compare(text: str) -> str:
+    """去掉空白和标点，只留文字，用于比较“是否同一句”。"""
+    return re.sub(r'[\s\W_]+', '', text or '', flags=re.UNICODE)
+
+
+def _is_silence_hallucination(start: float, end: float, norm: str) -> bool:
+    """整窗静音幻听：接近 30s 的窗口只吐出很短一句，或长时命中套话表。"""
+    dur = end - start
+    if not norm:
+        return True
+    if dur >= _WINDOW_HALLUCINATION_MIN_DURATION and len(norm) <= _WINDOW_HALLUCINATION_MAX_CHARS:
+        return True
+    if dur >= _STOCK_PHRASE_MIN_DURATION and any(p in norm for p in _STOCK_HALLUCINATION_PHRASES):
+        return True
+    return False
+
+
+def _hallucination_spans(segments):
+    """找出会被当静音幻听丢掉的原始时间段 [(start, end), ...]。"""
+    spans = []
+    for start, end, text in segments:
+        norm = _normalize_for_compare(text)
+        if _is_silence_hallucination(start, end, norm):
+            spans.append((start, end))
+    return spans
+
+
+def _clean_segments(segments):
+    """清理 faster-whisper（无 VAD）的整窗幻听与连续复读。
+
+    segments: [(start, end, text), ...]（已 strip、非空）。
+    返回 [(start, end, text), ...]。
+      * 整窗静音幻听：时长 ≥25s 且文字很短（≤25 字），直接丢；
+      * 套话幻听：时长 ≥10s 且命中常见 Whisper 日语套话，直接丢；
+      * 连续复读：相邻同文（间隔 ≤1.5s），短语气词（≤4 字）2 次起合并为一条，
+        更长句子 3 次起合并为一条；保留首条起点与末条终点，文字取首条。
+    """
+    kept = []
+    for start, end, text in segments:
+        norm = _normalize_for_compare(text)
+        if _is_silence_hallucination(start, end, norm):
+            continue
+        # 单条内部的极端重复（「ああああ…」「おいっこいっこ…」）先压到自然长度，
+        # 否则翻译模型可能被带进复读（实测「おいっこ×5」被翻成 191 个重复字）。
+        text = collapse_repetitions(text)
+        kept.append((start, end, text, _normalize_for_compare(text)))
+
+    cleaned = []
+    index = 0
+    total = len(kept)
+    while index < total:
+        end_index = index
+        while (end_index + 1 < total
+               and kept[end_index + 1][3] == kept[index][3]
+               and kept[end_index + 1][0] - kept[end_index][1] <= _LOOP_MAX_GAP):
+            end_index += 1
+        repeats = end_index - index + 1
+        norm = kept[index][3]
+        if repeats > 1 and (len(norm) <= _SHORT_LOOP_MAX_CHARS or repeats >= _LONG_LOOP_MIN_REPEATS):
+            cleaned.append((kept[index][0], kept[end_index][1], kept[index][2]))
+        else:
+            cleaned.extend((s, e, t) for s, e, t, _ in kept[index:end_index + 1])
+        index = end_index + 1
+    return cleaned
+
+
+def _recover_hallucinated_spans(model, audio, sample_rate, spans, transcribe_kwargs):
+    """整窗幻听单独重解码：有些「静音」窗口其实末尾压着真台词，整片解码时被幻听占满，
+    单独把该 30s 切片喂给模型往往能正常听出内容（实测有效）。
+    重解码结果仍走 `_clean_segments()`，还是幻听的继续丢。"""
+    recovered = []
+    retried = 0.0
+    for start, end in spans:
+        span_len = end - start
+        if span_len < 2.0 or span_len > _RECOVERY_MAX_SPAN:
+            continue
+        if retried + span_len > _RECOVERY_MAX_TOTAL:
+            break
+        first = max(0, int(round(start * sample_rate)))
+        last = min(len(audio), int(round(end * sample_rate)))
+        if last - first < sample_rate:
+            continue
+        retried += span_len
+        try:
+            sub_segments, _ = model.transcribe(audio[first:last], **transcribe_kwargs)
+            sub = []
+            for seg in sub_segments:
+                text = (seg.text or '').strip()
+                if not text:
+                    continue
+                seg_start = start + max(0.0, float(seg.start))
+                seg_end = max(seg_start + 0.01, start + float(seg.end))
+                sub.append((seg_start, seg_end, text))
+        except Exception:  # noqa: BLE001 - 单段重解码失败不影响主结果
+            continue
+        sub = _clean_segments(sub)
+        if sub:
+            recovered.extend(sub)
+    return recovered
+
+
 def _ensure_av_stub() -> None:
     """worker 直接喂 numpy 波形，用不到 PyAV 解码；打包时排除了 av（省 ~77 MB）。
 
@@ -204,7 +330,6 @@ def _build_parser():
     parser.add_argument('--output', required=True, help='输出 SRT 路径')
     parser.add_argument('--language', default='auto', help='语言代码（ja/zh/en/auto…）')
     parser.add_argument('--max-chars', type=int, default=0, help='单条字幕最大字数，0=自动')
-    parser.add_argument('--no-vad', action='store_true', help='关闭内置 Silero VAD 过滤')
     parser.add_argument('--beam-size', type=int, default=5, help='beam size')
     parser.add_argument('--device', default='auto', help='auto/cuda/cpu')
     parser.add_argument('--compute-type', default='auto', help='auto/float16/int8_float16/int8')
@@ -230,36 +355,59 @@ def main(argv=None) -> int:
     started = time.time()
     model, device, compute_type = _load_model(args.model, args.device, args.compute_type)
 
-    segments, info = model.transcribe(
-        audio,
+    transcribe_kwargs = dict(
         language=lang_arg,
         task='transcribe',
         beam_size=max(1, args.beam_size),
-        vad_filter=not args.no_vad,
+        # 默认关闭 Silero VAD：它会把持续气声/低语/带 BGM 的气声当非语音切掉，并把连续发声
+        # 并成几分钟的大 chunk，整块只剩一句字幕（实测同一 5 分钟片段 5 条 vs 25 条）。
+        # 不做开关，直接关掉。
+        vad_filter=False,
         condition_on_previous_text=False,
         without_timestamps=False,
         no_speech_threshold=0.6,
         compression_ratio_threshold=2.4,
     )
 
-    lines = []
+    segments, info = model.transcribe(
+        audio,
+        **transcribe_kwargs,
+    )
+
+    raw_segments = []
     for seg in segments:
         text = (seg.text or '').strip()
         if not text:
             continue
         seg_start = max(0.0, float(seg.start))
         seg_end = max(seg_start + 0.01, float(seg.end))
-        pieces = _split_text(text, max_chars)
+        raw_segments.append((seg_start, seg_end, text))
+        if duration > 0:
+            pct = min(99, int(seg_end / duration * 100))
+            print(f'FWASR_PROGRESS {pct}%', flush=True)
+
+    dropped_spans = _hallucination_spans(raw_segments)
+    cleaned = _clean_segments(raw_segments)
+    recovered = _recover_hallucinated_spans(
+        model, audio, _SAMPLE_RATE, dropped_spans, transcribe_kwargs,
+    )
+    if recovered:
+        cleaned = sorted(cleaned + recovered, key=lambda item: item[0])
+    if dropped_spans:
+        print(
+            f'fw_asr: cleaned hallucination_spans={len(dropped_spans)} recovered={len(recovered)}',
+            flush=True,
+        )
+
+    lines = []
+    for seg_start, seg_end, text in cleaned:
         span = seg_end - seg_start
-        for start_ratio, end_ratio, piece in pieces:
+        for start_ratio, end_ratio, piece in _split_text(text, max_chars):
             lines.append((
                 seg_start + span * start_ratio,
                 max(seg_start + span * start_ratio + 0.05, seg_start + span * end_ratio),
                 piece,
             ))
-        if duration > 0:
-            pct = min(99, int(seg_end / duration * 100))
-            print(f'FWASR_PROGRESS {pct}%', flush=True)
 
     out_path = Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)

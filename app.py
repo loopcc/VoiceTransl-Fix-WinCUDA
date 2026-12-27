@@ -13,7 +13,7 @@ import shlex
 import socket
 import tempfile
 
-APP_VERSION = '1.32 beta4'
+APP_VERSION = '1.32 beta5'
 REPO_URL = 'https://github.com/loopcc/VoiceTransl-Fix-WinCUDA'
 
 # 单实例运行：默认同一安装目录只允许一个 VoiceTransl 进程；gui_settings.yaml 里
@@ -26,6 +26,51 @@ _single_instance_mutex_handle = None
 def _window_title_base() -> str:
     """窗口左侧的软件名 + 当前版本号，运行中拼状态时也复用同一前缀。"""
     return f"{_('window_title')} {APP_VERSION}"
+
+
+def _app_icon():
+    """窗口/托盘图标：显式提供 16–256 多尺寸 pixmap。
+
+    Qt5 在 Windows 高 DPI 下默认按 16px 生成标题栏 ICON_SMALL（300% 缩放时系统需要 48px），
+    系统只能把过小的图标塞进按高 DPI 留出的图标槽，表现为标题栏图标很小且偏右、左侧空一大块。
+    配合启动时的 AA_UseHighDpiPixmaps，这里补齐多尺寸后系统拿到 48/96px 的 HICON，图标回到正常位置。
+    """
+    base = QtGui.QIcon('icon.png')
+    if base.isNull():
+        return base
+    multi = QtGui.QIcon()
+    for size in (16, 20, 24, 32, 40, 48, 64, 96, 128, 256):
+        pixmap = base.pixmap(size, size)
+        if not pixmap.isNull():
+            multi.addPixmap(pixmap)
+    return multi if not multi.isNull() else base
+
+
+def _enable_high_dpi_attributes() -> None:
+    """必须在创建 QApplication 之前调用（Qt 只在构造应用前读取这两个属性）。"""
+    QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_EnableHighDpiScaling)
+    # 不开这个 Qt5 会忽略 QIcon 的多尺寸 pixmap，仍按 16px 生成窗口 HICON（标题栏图标过小/错位）
+    QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_UseHighDpiPixmaps)
+
+
+# 标题栏图标左缘要和首个 Tab 文字左对齐：root 布局左边距 10 + TabBar.itemLayout 边距 5 + TabItem 文字内边距 10
+TITLE_BAR_ICON_LEFT = 25
+
+
+def _align_fluent_title_bar(window) -> None:
+    """让 qfluentwidgets 的自绘标题栏占满整宽，并让图标对齐到下方 Tab 文字左边。
+
+    FluentWindow.resizeEvent 把标题栏硬编码移到 x=46（给左侧 NavigationInterface 留位），
+    本程序隐藏了导航栏、改用顶部 TabBar，这 46px 就变成标题栏左侧一大块空白、图标偏右。
+    """
+    bar = getattr(window, 'titleBar', None)
+    if bar is None:
+        return
+    bar.move(0, 0)
+    bar.resize(window.width(), bar.height())
+    layout = getattr(bar, 'hBoxLayout', None)
+    if layout is not None:
+        layout.setContentsMargins(TITLE_BAR_ICON_LEFT, 0, 0, 0)
 
 
 def _read_gui_setting(name, default=None):
@@ -139,7 +184,7 @@ from qfluentwidgets import PushButton as QPushButton, TextEdit as QTextEdit, Lin
 from qfluentwidgets import (
     FluentIcon, NavigationItemPosition, SubtitleLabel, TitleLabel, BodyLabel,
     FluentWindow as QMainWindow, TabBar, ScrollArea,
-    SimpleCardWidget,
+    SimpleCardWidget, getFont,
 )
 
 import re
@@ -483,11 +528,13 @@ MODEL_CATALOG = {
     },
     # Faster-Whisper（CTranslate2）版 Whisper：模型是目录（model.bin + config.json +
     # tokenizer.json + vocabulary.json + preprocessor_config.json），放在
-    # faster_whisper/models/<目录名>/，由独立的 fw_asr worker 执行，比 whisper.cpp
+    # crispasr/faster_whisper/models/<目录名>/，由独立的 fw_asr worker 执行，比 whisper.cpp
     # 的 ggml 快 2~4 倍（RTX 4080S 实测：turbo ≈ 40x 实时，large-v3 ≈ 14x 实时）。
+    # 两个模型在 fw_asr 侧都是「精调过的」：永久关闭 Silero VAD（避免吞台词/拟声）、
+    # 整窗幻听清理 + 被吞真台词独立重解码恢复 + 复读/重复压缩，直接下载即可用。
     'asr-fw-large-v3': {
         'file': 'faster-whisper-large-v3',
-        'dir': 'faster_whisper/models',
+        'dir': 'crispasr/faster_whisper/models',
         'repo': 'Systran/faster-whisper-large-v3',
         'ms_repo': 'Systran/faster-whisper-large-v3',
         'bytes': 3090835788,
@@ -503,7 +550,7 @@ MODEL_CATALOG = {
     },
     'asr-fw-turbo': {
         'file': 'faster-whisper-large-v3-turbo',
-        'dir': 'faster_whisper/models',
+        'dir': 'crispasr/faster_whisper/models',
         'repo': 'mobiuslabsgmbh/faster-whisper-large-v3-turbo',
         'ms_repo': 'mobiuslabsgmbh/faster-whisper-large-v3-turbo',
         'bytes': 1621666047,
@@ -578,8 +625,8 @@ MODEL_LABELS = {
     'asr-q4': ('Qwen3-ASR 1.7B 日文动画 · q4_k · 擅长日语动画/游戏', 1.5),
     'asr-qwen3-q8': ('Qwen3-ASR 1.7B 多语言 · q8_0 · 擅长 30 种语言+22 种中文方言', 2.5),
     'asr-qwen3-q4': ('Qwen3-ASR 1.7B 多语言 · q4_k · 擅长 30 种语言+22 种中文方言', 1.5),
-    'asr-fw-large-v3': ('Faster-Whisper large-v3 · CTranslate2 f16 · 多语言精度最高（约 14x 实时）', 2.9),
-    'asr-fw-turbo': ('Faster-Whisper large-v3-turbo · CTranslate2 f16 · 多语言、速度快（约 40x 实时）', 1.5),
+    'asr-fw-large-v3': ('Faster-Whisper large-v3 · CTranslate2 f16 · 精调版（无 VAD 吞句/幻听清理）· 多语言精度最高（约 14x 实时）', 2.9),
+    'asr-fw-turbo': ('Faster-Whisper large-v3-turbo · CTranslate2 f16 · 精调版（无 VAD 吞句/幻听清理）· 多语言、速度快（约 40x 实时）', 1.5),
     'asr-haas-f16': ('Haas-ja-v1.0 日语专家 · f16', 1.2),
     'asr-haas-v15-f16': ('Haas-ja-v1.5 日语专家 · f16', 1.2),
     'aligner-f16': ('Qwen3 强制对齐 0.6B · f16 · 支持中/英/日等 11 种语言', 1.8),
@@ -618,7 +665,7 @@ MODEL_DOWNLOAD_GROUPS = {
 def model_path(key: str) -> Path:
     entry = MODEL_CATALOG[key]
     if entry.get('files'):
-        # 多文件目录型模型（faster-whisper CT2）：主权重是 faster_whisper/models/<名>/model.bin
+        # 多文件目录型模型（faster-whisper CT2）：主权重是 crispasr/faster_whisper/models/<名>/model.bin
         return FW_MODEL_ROOT / entry['file'] / 'model.bin'
     return Path(entry['dir']) / entry['file']
 
@@ -776,15 +823,73 @@ def pick_local_model_for_translator(translator, files, current=None):
     return candidates[0]
 
 
-def _center_widget_on_screen(widget):
-    """把窗口外框移到主屏可用区域正中央。"""
-    screen = QApplication.primaryScreen()
+def _available_screen_geometry(widget=None):
+    """取控件所在屏（或主屏）的可用区域（已扣掉任务栏）。"""
+    screen = None
+    if widget is not None:
+        try:
+            screen = widget.screen()
+        except Exception:
+            screen = None
     if screen is None:
+        screen = QApplication.primaryScreen()
+    return screen.availableGeometry() if screen is not None else None
+
+
+def _fit_window_to_screen(widget, preferred=(1180, 820), minimum=(960, 560), margin=12):
+    """把窗口尺寸收进屏幕可用区域：4K 300% 这类高缩放下逻辑屏只有 1280×720，
+    原来写死的 1180×820 / 最小 960×700 会超出屏幕；这里按可用区域等比收紧
+    初始尺寸与最小尺寸，留出 margin 给窗口边框/阴影。"""
+    available = _available_screen_geometry(widget)
+    if available is None:
         return
-    available = screen.availableGeometry()
+    frame = widget.frameGeometry()
+    extra_w = max(0, frame.width() - widget.width())
+    extra_h = max(0, frame.height() - widget.height())
+    max_w = max(320, available.width() - extra_w - margin * 2)
+    max_h = max(240, available.height() - extra_h - margin * 2)
+    target_w = min(int(preferred[0]), max_w)
+    target_h = min(int(preferred[1]), max_h)
+    widget.setMinimumSize(min(int(minimum[0]), target_w), min(int(minimum[1]), target_h))
+    if widget.width() != target_w or widget.height() != target_h:
+        widget.resize(target_w, target_h)
+
+
+def _center_widget_on_screen(widget):
+    """把窗口外框移到主屏可用区域正中央；外框比屏幕还大时把上/左边缘拉到屏幕内，
+    保证标题栏不会跑到屏幕外面去。"""
+    available = _available_screen_geometry(widget)
+    if available is None:
+        return
     frame = widget.frameGeometry()
     frame.moveCenter(available.center())
+    if frame.width() >= available.width():
+        frame.moveLeft(available.left())
+    else:
+        frame.moveLeft(max(available.left(), min(frame.left(), available.right() - frame.width() + 1)))
+    if frame.height() >= available.height():
+        frame.moveTop(available.top())
+    else:
+        frame.moveTop(max(available.top(), min(frame.top(), available.bottom() - frame.height() + 1)))
     widget.move(frame.topLeft())
+
+
+def _ensure_readable_default_font(app=None):
+    """高 DPI（如 4K 300%）下 Qt 算出的默认字体可能是 3pt（实测行高 4px），
+    没单独设置字体的 QLabel（进度行的「当前任务：」和文件名）会小到看不见。
+    检测到默认字体过小时换成与 qfluentwidgets 正文一致的 14px。"""
+    app = app or QApplication.instance()
+    if app is None:
+        return
+    try:
+        if QtGui.QFontMetrics(app.font()).height() >= 10:
+            return
+        font = QtGui.QFont(app.font())
+        font.setFamilies(['Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei'])
+        font.setPixelSize(14)
+        app.setFont(font)
+    except Exception:
+        pass
 
 
 def recommend_local_models(total_vram_mb):
@@ -880,7 +985,7 @@ def download_catalog_model(key: str, on_progress=None, timeout=60, cancel=None):
     """按「魔搭国内源 → hf-mirror → 官方 HF」优先级下载一个模型。"""
     entry = MODEL_CATALOG[key]
     if entry.get('files'):
-        # 多文件目录型模型（faster-whisper CT2）：逐文件下载到 faster_whisper/models/<名>/
+        # 多文件目录型模型（faster-whisper CT2）：逐文件下载到 crispasr/faster_whisper/models/<名>/
         base_dir = FW_MODEL_ROOT / entry['file']
         base_dir.mkdir(parents=True, exist_ok=True)
         files = list(entry['files'])
@@ -964,9 +1069,47 @@ def _list_crispasr_models():
     )
 
 
-# faster-whisper（CTranslate2）目录型模型：faster_whisper/models/<目录名>/model.bin
-FW_MODEL_ROOT = Path('faster_whisper') / 'models'
+# faster-whisper（CTranslate2）目录型模型：crispasr/faster_whisper/models/<目录名>/model.bin
+# （放在 crispasr/ 下与 gguf 模型统一管理；旧版本的 faster_whisper/models/ 由
+#  _migrate_legacy_fw_models() 在启动时搬过来）
+FW_MODEL_ROOT = Path('crispasr') / 'faster_whisper' / 'models'
+FW_MODEL_ROOT_LEGACY = Path('faster_whisper') / 'models'
 FW_MODEL_MARKER = 'model.bin'
+
+
+def _migrate_legacy_fw_models() -> list:
+    """把旧目录 faster_whisper/models/<模型>/ 搬到 crispasr/faster_whisper/models/。
+
+    只搬新目录里不存在的模型，绝不覆盖已有文件；搬完删除变空的旧目录。
+    返回搬过来的模型名列表；任何一步失败都静默跳过（模型仍在旧目录可用，
+    下次启动再试）。
+    """
+    moved = []
+    legacy_root = FW_MODEL_ROOT_LEGACY
+    if not legacy_root.is_dir():
+        return moved
+    try:
+        candidates = [child for child in legacy_root.iterdir()
+                      if child.is_dir() and (child / FW_MODEL_MARKER).is_file()]
+    except OSError:
+        return moved
+    for src in candidates:
+        dst = FW_MODEL_ROOT / src.name
+        if dst.exists():
+            continue
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(dst))
+            moved.append(src.name)
+        except OSError:
+            continue
+    # 清理搬空后的旧目录（非空就留着，不删用户文件）
+    for path in (legacy_root, legacy_root.parent):
+        try:
+            path.rmdir()
+        except OSError:
+            break
+    return moved
 
 
 def _is_faster_whisper_model(name) -> bool:
@@ -2380,6 +2523,7 @@ class ProgressStrip(QWidget):
 PROGRESS_PERCENT_WIDTH = 56
 PROGRESS_TIME_WIDTH = 146
 PROGRESS_TIME_MIN_WIDTH = 70
+PROGRESS_ROW_HEIGHT = 26
 
 
 def _format_elapsed(seconds: float) -> str:
@@ -2470,6 +2614,7 @@ class TaskProgressRow(QWidget):
         super().__init__(parent)
         self._name = name
         self._state = 'waiting'
+        self.setMinimumHeight(PROGRESS_ROW_HEIGHT)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(2, 1, 2, 1)
         layout.setSpacing(8)
@@ -2477,11 +2622,14 @@ class TaskProgressRow(QWidget):
         # 常驻占位（空文本时宽度仍保留），这样各行的列不会因为有没有标记而错位。
         # 不能用 setVisible 切换：父窗口未显示时 isVisible() 恒为 False，判断会失效。
         self.current_tag = QLabel('', self)
-        self.current_tag.setFixedWidth(74)
+        self.current_tag.setFont(getFont(14, QtGui.QFont.Bold))
+        self.current_tag.setFixedWidth(78)
         self.current_tag.setStyleSheet('color: #E53935; font-weight: 700;')
         layout.addWidget(self.current_tag, 0)
 
         self.name_label = QLabel(self)
+        # 显式定字号：默认字体会跟随系统 DPI 推算，高缩放下可能只有 3pt/4px
+        self.name_label.setFont(getFont(14))
         self.name_label.setFixedWidth(300)
         self.name_label.setToolTip(name)
         layout.addWidget(self.name_label, 0)
@@ -2619,7 +2767,7 @@ class TaskProgressBoard(SimpleCardWidget):
     def _fit_list_height(self):
         """列表按任务数伸缩，最多显示 6 行，超出的滚动。"""
         rows = max(1, min(len(self._rows), 6))
-        self.scroll.setFixedHeight(rows * 22 + 6)
+        self.scroll.setFixedHeight(rows * PROGRESS_ROW_HEIGHT + 6)
         self._sync_global_margins()
 
     def _sync_visibility(self):
@@ -2872,6 +3020,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
+        _ensure_readable_default_font()
         self.msg_queue = UIMessageQueue(LOG_PATH)
         self.thread = None
         self.worker = None
@@ -2888,7 +3037,7 @@ class MainWindow(QMainWindow):
         self._auto_save_timer.timeout.connect(self._auto_save_config)
         self._load_ui_language()
         self.setWindowTitle(_window_title_base())
-        self.setWindowIcon(QtGui.QIcon('icon.png'))
+        self.setWindowIcon(_app_icon())
         self.init_system_tray()
         self.status.connect(self._refresh_window_title)
         self.resize(800, 600)
@@ -2904,7 +3053,12 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self._center_on_screen)
 
     def _center_on_screen(self):
+        _fit_window_to_screen(self)
         _center_widget_on_screen(self)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        _align_fluent_title_bar(self)
 
     def _load_ui_language(self):
         """从 gui_settings.yaml 加载已保存的界面语言，在任何 _() 调用之前执行"""
@@ -3273,8 +3427,7 @@ class MainWindow(QMainWindow):
 
     def _assemble_six_tab_layout(self):
         """Compose the six top tabs and the tab-independent realtime output."""
-        self.setMinimumSize(960, 700)
-        self.resize(1180, 820)
+        _fit_window_to_screen(self)
 
         central = QWidget(self)
         central.setObjectName('sixTabRoot')
@@ -3301,7 +3454,6 @@ class MainWindow(QMainWindow):
             [self.language_action_widget, None, self.btn_wiki,
              None, self.start_button, None, 'about_sponsor_title',
              self.btn_afdian, self.btn_bilibili, self.btn_kofi,],
-            scrollable=False,
         )
         workbench_page = self._make_split_tab(
             self.input_output_tab,
@@ -7149,7 +7301,8 @@ class MainWorker(QObject):
 
 if __name__ == "__main__":
     os.makedirs('project/cache', exist_ok=True)
-    QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_EnableHighDpiScaling)
+    _migrate_legacy_fw_models()
+    _enable_high_dpi_attributes()
     allow_multi_instance = _multi_instance_allowed()
     if not allow_multi_instance:
         # 弹窗要在 _() 之前切换好语言
@@ -7158,6 +7311,7 @@ if __name__ == "__main__":
             set_language(saved_ui_language)
     instance_handle = None if allow_multi_instance else _try_acquire_single_instance()
     app = QApplication(sys.argv)
+    _ensure_readable_default_font(app)
     if not allow_multi_instance and instance_handle is None:
         # 默认单实例：已有窗口在跑时直接提示并退出（勾选「允许多开」后不再拦）
         QMessageBox.information(

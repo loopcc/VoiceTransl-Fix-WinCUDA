@@ -11,6 +11,7 @@ sys.stdout = _ORIGINAL_STDOUT
 sys.stderr = _ORIGINAL_STDERR
 
 import i18n  # noqa: E402
+from PyQt5.QtGui import QFont, QFontMetrics  # noqa: E402
 from PyQt5.QtWidgets import QApplication, QWidget  # noqa: E402
 
 
@@ -139,7 +140,7 @@ class LocalTranslatorModelMatchTests(unittest.TestCase):
 
 class DownloadCatalogTests(unittest.TestCase):
     def test_download_groups_cover_catalog(self):
-        expected_dirs = {'asr': {'crispasr', 'faster_whisper/models'},
+        expected_dirs = {'asr': {'crispasr', 'crispasr/faster_whisper/models'},
                          'aligner': {'crispasr'},
                          'translation': {'llama'}}
         for category, keys in app.MODEL_DOWNLOAD_GROUPS.items():
@@ -558,6 +559,94 @@ class WindowCenterTests(unittest.TestCase):
             self.assertLessEqual(abs(frame_center.y() - screen_center.y()), 2)
         finally:
             widget.close()
+
+    def test_oversized_window_is_fitted_into_available_screen(self):
+        widget = QWidget()
+        widget.resize(4000, 3000)
+        widget.show()
+        QApplication.processEvents()
+        try:
+            app._fit_window_to_screen(widget)
+            QApplication.processEvents()
+            available = QApplication.primaryScreen().availableGeometry()
+            self.assertLessEqual(widget.width(), available.width())
+            self.assertLessEqual(widget.height(), available.height())
+            self.assertLessEqual(widget.minimumWidth(), widget.width())
+            self.assertLessEqual(widget.minimumHeight(), widget.height())
+        finally:
+            widget.close()
+
+    def test_center_keeps_oversized_window_edges_on_screen(self):
+        widget = QWidget()
+        widget.resize(4000, 3000)
+        widget.show()
+        QApplication.processEvents()
+        try:
+            app._center_widget_on_screen(widget)
+            available = QApplication.primaryScreen().availableGeometry()
+            frame = widget.frameGeometry()
+            self.assertGreaterEqual(frame.left(), available.left())
+            self.assertGreaterEqual(frame.top(), available.top())
+        finally:
+            widget.close()
+
+    def test_tiny_default_font_is_replaced_by_readable_size(self):
+        qapp = QApplication.instance()
+        original = QFont(qapp.font())
+        try:
+            tiny = QFont(original)
+            tiny.setPointSizeF(3.0)
+            qapp.setFont(tiny)
+            self.assertLess(QFontMetrics(qapp.font()).height(), 10)
+            app._ensure_readable_default_font(qapp)
+            self.assertGreaterEqual(QFontMetrics(qapp.font()).height(), 10)
+        finally:
+            qapp.setFont(original)
+
+
+class AppIconHighDpiTests(unittest.TestCase):
+    def test_app_icon_ships_multiple_sizes_for_high_dpi_title_bar(self):
+        icon = app._app_icon()
+        self.assertFalse(icon.isNull())
+        sizes = {s.width() for s in icon.availableSizes()}
+        self.assertIn(16, sizes)
+        self.assertIn(48, sizes)   # 300% 缩放标题栏 ICON_SMALL 需要 48px
+        self.assertIn(96, sizes)
+
+    def test_high_dpi_attributes_include_high_dpi_pixmaps(self):
+        import inspect
+        src = inspect.getsource(app._enable_high_dpi_attributes)
+        self.assertIn('AA_EnableHighDpiScaling', src)
+        self.assertIn('AA_UseHighDpiPixmaps', src)
+
+    def test_title_bar_starts_at_left_and_icon_aligns_with_first_tab_text(self):
+        from PyQt5.QtGui import QIcon
+        from qfluentwidgets import FluentWindow
+        qapp = QApplication.instance() or QApplication([])
+
+        class _Win(FluentWindow):
+            def resizeEvent(self, event):
+                super().resizeEvent(event)
+                app._align_fluent_title_bar(self)
+
+        w = _Win()
+        w.setWindowTitle('title')
+        w.setWindowIcon(QIcon('icon.png'))
+        w.resize(900, 600)
+        w.show()
+        qapp.processEvents()
+        try:
+            self.assertEqual(w.titleBar.x(), 0)
+            self.assertEqual(w.titleBar.width(), w.width())
+            self.assertEqual(w.titleBar.hBoxLayout.contentsMargins().left(), app.TITLE_BAR_ICON_LEFT)
+            icon_x = w.titleBar.iconLabel.mapTo(w, w.titleBar.iconLabel.rect().topLeft()).x()
+            self.assertEqual(icon_x, app.TITLE_BAR_ICON_LEFT)   # 与 TabItem 文字左缘（15+10=25）一致
+            w.resize(1020, 640)
+            qapp.processEvents()
+            self.assertEqual(w.titleBar.x(), 0)
+            self.assertEqual(w.titleBar.width(), w.width())
+        finally:
+            w.close()
 
 
 if __name__ == '__main__':

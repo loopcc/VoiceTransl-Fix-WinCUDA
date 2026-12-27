@@ -8,7 +8,7 @@
 
 <p align="center">简体中文 | <a href="README_EN.md">English</a></p>
 
-> ### ⚠️ 这是修改分支，不是原版（当前版本 1.32 beta4）
+> ### ⚠️ 这是修改分支，不是原版（当前版本 1.32 beta5）
 >
 > 本仓库是 [shinnpuru/VoiceTransl](https://github.com/shinnpuru/VoiceTransl) 的派生分支，**只提供 Windows CUDA 版**、**不附带模型权重**。
 >
@@ -36,9 +36,14 @@
 >     报进度/速度/预估用时；模型下载优先魔搭国内源（Sakura v2 暂无国内镜像，仅 hf-mirror）。
 > 11. **进度面板**：子任务与总进度用时列按文案宽度自适应并右对齐，不再在右侧留大片空白；
 >     进度条只显示「已用时 / 总用时」（阶段区间百分比反推的预估误差太大，已取消）。
-> 12. **新增 faster-whisper（CTranslate2）听写引擎**：支持 `faster-whisper-large-v3` 与 `faster-whisper-large-v3-turbo`
->     两个模型（放在 `faster_whisper/models/`，模型设置页可一键从魔搭下载）；实测更快、嘈杂带 BGM 素材覆盖更完整。
+> 12. **新增 faster-whisper（CTranslate2）听写引擎，且 `faster-whisper-large-v3` 与 `faster-whisper-large-v3-turbo` 都已经过针对性精调**：
+>     模型放 `crispasr/faster_whisper/models/`，模型设置页可一键从魔搭下载；**不是直接套原版 faster-whisper**——
+>     在 `fw_asr` worker 里固定关闭 Silero VAD（原版默认开启会吞掉持续气声/低语/气声并并成几分钟长条，测试片源 实测 938 条→451 条）、
+>     增加整窗静音幻听清理（30s 套话）、被幻听吞掉的真台词独立重解码恢复、1s 级连续复读合并、单条极端重复压缩
+>     （极端重复的字词压到 ≤4 连），默认即干净可用；实测更快、嘈杂带 BGM 素材覆盖更完整。
 >     旧的 whisper.cpp ggml 听写路径（`whisper-large-v3-*.gguf`）因同权重、纯属重复已下线，Haas / Qwen3-ASR 等其余听写模型保留。
+> 13. **4K 300% 缩放适配**：窗口按屏幕可用区域收紧、越界居中回拉、默认字体兜底 14px、进度行标签显式 14px；
+>     标题栏左侧 46px 空白已消除（qfluentwidgets 硬编码偏移），应用图标与首个 Tab 文字左对齐。
 >
 > 详见 **[FIX_NOTES.md](FIX_NOTES.md)**（含根因、实测数据与模型下载地址/保存路径）。
 > 之所以单独发分支：上游修复这些问题的节奏较慢，而它们会直接影响成片字幕质量。
