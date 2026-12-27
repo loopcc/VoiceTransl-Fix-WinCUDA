@@ -359,7 +359,7 @@ def main(argv=None) -> int:
         language=lang_arg,
         task='transcribe',
         beam_size=max(1, args.beam_size),
-        # 默认关闭 Silero VAD：它会把持续气声/低语/带 BGM 的气声当非语音切掉，并把连续发声
+        # 默认关闭 Silero VAD：它会把持续气声/低语/带 BGM 的人声当非语音切掉，并把连续发声
         # 并成几分钟的大 chunk，整块只剩一句字幕（实测同一 5 分钟片段 5 条 vs 25 条）。
         # 不做开关，直接关掉。
         vad_filter=False,
