@@ -2520,7 +2520,7 @@ foreach ($d in 'llama','crispasr') {
   - ASR 原始关闭分句 439 条/单字 0；按 JSON 重建后 **642 条、单字 0、≤2 字 7、中位字数 7、中位时长 1.44 s**；碎片词全部恢复为完整句（「前半字/后半词」消失），长 VAD 段按句拆开（最长 22.3 s，>10 s 仅 14 条）。
   - PLaMo 3 Translate 8B Q6_K 全片翻译（16 并发，36.2 s）：**642/642 成功、0 失败、0 单字、0 残留假名**；对应位置译文完整（短应答/完整句正常，无碎片输出）。
   - 旧组合基线：781 条、单字 81、≤2 字 276、残留假名 10。
-- **打包/发布**：`app.spec --distpath dist_20270101_release2`（`VoiceTransl.exe` SHA256 `4fcb69cb85055e7e53001094afdfe8db530ae02db3aa8b4c1fbb2245150db3e3`），robocopy 覆盖安装版哈希一致并离屏启动存活验证；上游 PR `feat/1.32-beta` 追加提交 `eebc874488e130e3f4a1931c3590a9d88d6dce19`，PR #64 说明同步 Cohere 分句修复。
+- **打包/发布**：`app.spec --distpath dist_20270101_release2`（`VoiceTransl.exe` SHA256 `4fcb69cb85055e7e53001094afdfe8db530ae02db3aa8b4c1fbb2245150db3e3`），robocopy 覆盖安装版哈希一致并离屏启动存活验证；上游 PR `feat/1.32-beta` 追加提交 `4097593684c17711fb1f7b9e5d11937fb0d6f523`，PR #64 说明同步 Cohere 分句修复。
 - **发行包拆分为两包**：整包 zip 因 llama.cpp b13799 的 `ggml-cuda.dll` 从 512.9 MB 增至 763.6 MB，合计 2,264,088,755 字节超过 GitHub Release 单资产上限 2 GiB（2,147,483,648）→ 上传返回 HTTP 422 `size must be less than 2147483648`。改为把 `_internal/llama/ggml-cuda.dll` 单独放入补充包（两包均为 deflate zip，需解压到同一目录合并）：
   - 主包 `VoiceTransl-v1.32-win-cuda.zip`：1,891,685,781 字节，SHA256 `878114b19ece49f1e89604dcc35a87cb5172a5a1a2485b7776e7c44ff2980b85`，4967 条目（含 VAD，不含 ggml-cuda.dll）；
   - 补充包 `VoiceTransl-v1.32-win-cuda-part2.zip`：372,385,340 字节，SHA256 `a4ad261f7dccacc0de091460c7d074833b2e6f8b06f6783c819bc7032f63c84d`，仅含 `VoiceTransl/_internal/llama/ggml-cuda.dll`。
