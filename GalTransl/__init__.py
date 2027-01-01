@@ -76,6 +76,10 @@ TRANSLATOR_SUPPORTED = {
         "zh-cn": "(sakura接口)为翻译Gal基于Sakura进一步优化的本地模型",
         "en": "Further optimized local small model based on Sakura for Gal translation"
     },
+    "plamo-v1.0": {
+        "zh-cn": "(plamo接口) PLaMo 3 Translate 本地翻译专用模型（PFML3 逐句翻译）",
+        "en": "PLaMo 3 Translate local dedicated translation model (PFML3 sentence translation)"
+    },
     "sakura-v1.0": {
         "zh-cn": "(sakura接口)为翻译轻小说/Gal开展大规模训练的本地模型，具有多个型号和大小",
         "en": "(For v1.0 prompt) Locally trained model for light novel/Gal translation, available in multiple sizes"
@@ -108,9 +112,10 @@ TRANSLATOR_DEFAULT_ENGINE = {
     "r1": "deepseek-reasoner",
     "sakura-v1.0": "sakura-7b-qwen2.5-v1.0",
     "galtransl-v3": "Sakura-GalTransl-7B-v3",
+    "plamo-v1.0": "plamo-3-translate-8b",
     "GenDic": "deepseek-chat",
 }
-NEED_OpenAITokenPool=["ForGal-json", "r1", "ForGal-tsv","ForNovel","GenDic"]
+NEED_OpenAITokenPool=["ForGal-json", "r1", "ForGal-tsv","ForNovel","GenDic","plamo"]
 LANG_SUPPORTED = {
     "zh-cn": "Simplified_Chinese",
     "zh-tw": "Traditional_Chinese",

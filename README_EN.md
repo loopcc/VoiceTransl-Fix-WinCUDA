@@ -12,13 +12,15 @@
 
 <p align="center"><a href="README.md">简体中文</a> | English</p>
 
-> ### Current version: 1.32 beta5
+> ### Current version: 1.32 (official)
 >
 > This repository is a fork of [shinnpuru/VoiceTransl](https://github.com/shinnpuru/VoiceTransl), **Windows CUDA only**, with **no model weights bundled**.
 >
 > Everything the original already provides (audio/video/SRT input, subtitle output, dictionaries, world books, video download, vocal separation, video summarization, etc.) is kept and not repeated here; this page only covers **what this fork fixes, adds and improves over upstream**. Upstream fixes these issues slowly and they directly affect subtitle quality, so this fork is released separately.
 >
 > Root causes, measurements and verification for every change are documented in **[FIX_NOTES.md](FIX_NOTES.md)**.
+>
+> Full local-model benchmark (final, 2027-01-01): **[online report](https://loopcc.github.io/VoiceTransl-Fix-WinCUDA/model-evaluation.html)** · [docs/MODEL_EVALUATION.md](docs/MODEL_EVALUATION.md)
 
 ## Changes and improvements over upstream
 
@@ -44,17 +46,22 @@
   * 1-second-level consecutive repetition merging and compression of extreme intra-line repetition (repeated tokens capped at ≤4);
   * Models live under `crispasr/faster_whisper/models/` and can be downloaded in one click from ModelScope on the model settings page.
 * **Old whisper.cpp ggml ASR path retired** (`whisper-large-v3-*.gguf`, same weights as faster-whisper and purely redundant); Haas / Qwen3-ASR and other ASR models remain.
-* Recognition model menu expanded: Haas-ja v1.0 / v1.5, faster-whisper large-v3 / turbo, generic and Japanese-anime Qwen3-ASR, each labelled with supported languages.
+* **New multilingual ASR models**: **Cohere Transcribe 2.0 Q8_0** (14 languages; LibriSpeech 1.40%, FLEURS Japanese 2.29%, Korean 4.01%; best overall) and **Qwen3-ASR 1.7B Q8_0** (regular build; best FLEURS English 3.18%). Old Cohere generations/Japanese fine-tune, Qwen anime/Q4 variants, ReazonSpeech and kotoba-whisper-v2.2 were removed as requested; 6 ASR models remain (plus Haas-ja v1.5/v1.0 and faster-whisper large-v3/turbo).
+* **ASR download list is now a benchmark table**: columns `Status | Model | Size | Japanese | English | Korean | Rel. speed`; lower FLEURS scores are better and the best value in each column is green. Default sort is Japanese score ascending; click a header to re-sort. The note “Sorted by Japanese score by default (lower is better)” links to the online benchmark report.
+* **Cohere sentence-level subtitle rebuild**: for the Cohere backend the `--split-on-punct` flag is removed automatically (it split Japanese words into single-character fragments); CrispASR's `--output-json-full` word timestamps are then used to rebuild sentence-level subtitles at sentence-ending punctuation. On a 95-minute test clip, single-character source cues dropped from 81 to 0 and cues ≤2 chars from 276 to 7; full-clip PLaMo translation had 0 failures, 0 single-character lines and 0 leftover kana.
+* Recognition/download list: Cohere Transcribe 2.0 Q8_0, Qwen3-ASR 1.7B Q8_0, faster-whisper large-v3 / turbo, Haas-ja v1.0 / v1.5, with supported languages and benchmark scores.
 * Sentence length now has a default-checked **"Follow param file"** checkbox that locks the slider, preventing accidental changes to `--max-len`.
 
 ### 3. Translation models and downloads
 
-* **Sakura-14B-Qwen3 v2.0beta1 support** (q6k / iq4xs), one-click downloadable alongside v1.5.
+* **New PLaMo 3 Translate 8B Q6_K local translator**: dedicated `plamo-v1.0` backend using the PFML3 template and `/v1/completions`; llama.cpp upgraded to b13799 for the `plamo3` architecture; new “plamo (PLaMo local translator)” entry in the translator dropdown.
+* **Sakura-14B-Qwen3 v2.0beta1 support** (q6k / iq4xs). After benchmarking, only **v1.5 IQ4_XS** and **v2.0beta1 IQ4_XS** are kept; both Q6_K builds were removed because they were nearly identical in score to IQ4_XS while ~4 GB larger.
 * **Local translation models expanded**: Hy-MT3-1.8B / 7B, TranslateGemma-4B / 12B, Qwen3.5-9B (general). Hy-MT3 / TranslateGemma get automatic launch flags (`--no-jinja --chat-template gemma`, `-c 8192`) and a simplified JSONL prompt to avoid empty output and format corruption; MADLAD / NLLB are not included because llama.cpp lacks those architectures.
-* **VRAM-based local model recommendation**: Sakura q6k / iq4xs by total VRAM; Haas f16 plus aligner f16 / q4 by VRAM.
+* **VRAM-based local model recommendation**: Sakura always recommends IQ4_XS (v1.5 / v2); Haas f16 plus aligner f16 / q4 by VRAM.
+* **Translation download list is now a benchmark table**: columns `Status | Model | Size | Japanese | English | Korean | Rel. speed`; higher FLORES chrF is better and the best value in each column is green. Default sort is Japanese score descending; click a header to re-sort. The note “Sorted by Japanese score by default (higher is better)” links to the same benchmark report.
 * **Inline download buttons on the model settings page**: next to the ASR / aligner / offline model dropdowns, with file size and "downloaded" tags, cancellable downloads and byte-size verification.
 * **Faster downloads**: ModelScope (China CDN) is preferred with hf-mirror as fallback (Sakura v2 has no China mirror yet, hf-mirror only). The download dialog is centered, auto-sized to its rows, three-line layout, with live speed and ETA; VAD downloads log progress / speed / ETA every 2 seconds.
-* **Two-way auto-matching** between local translator and offline model: picking Sakura selects the sakura translator, picking a general model selects llamacpp; ASR backend follows the selected model and mismatches in saved configs are corrected on load.
+* **Two-way auto-matching** between local translator and offline model: picking Sakura selects the sakura translator, picking PLaMo selects plamo, picking a general model selects llamacpp; ASR backend follows the selected model and mismatches in saved configs are corrected on load.
 
 ### 4. Subtitle output and task handling
 
@@ -74,23 +81,53 @@
 
 ---
 
-## 🔬 Local model benchmark: ASR × translation combinations (2026-12-23)
+## 6. Local model benchmark (final, 2027-01-01)
 
-Measured on an RTX 4080 SUPER 16 GB with stock **v1.32 beta3** settings: a Japanese song with a 70-line JP/CN LRC reference, and a 23:36 Japanese dialogue video (no reference subtitles). Full methodology, tables and examples: **[MODEL_EVAL.md](MODEL_EVAL.md)**.
+Full report (test environment, datasets and durations, metrics, all scores and scenario recommendations): **[online report](https://loopcc.github.io/VoiceTransl-Fix-WinCUDA/model-evaluation.html)** · [docs/MODEL_EVALUATION.md](docs/MODEL_EVALUATION.md)
 
-| Scenario | Best ASR | Best translator | Recommended combination |
-| --- | --- | --- | --- |
-| Dialogue / speech | Haas-ja-v1.5-f16 (avg CER to other models 12.3% vs. Whisper 14.4%) | Sakura-14B-Qwen3-v1.5 q6k / iq4xs | **Haas + Sakura** |
-| Variety / singing | Whisper-large-v3-turbo-F16 (CER 12.1%; Haas-v1.5 13.1%) | Sakura-14B-Qwen3-v1.5 q6k / iq4xs | **Whisper + Sakura** |
+Environment: RTX 4080 SUPER 16 GB / Intel i7-14700KF / 32 GB RAM / Windows 11. ASR datasets: LibriSpeech `test-clean` (2620 utterances, 5.40 h), FLEURS en/ja/ko test (647 / 650 / 382 utterances, 1.77 / 2.36 / 1.33 h) and a 70-line LRC song benchmark (246.9 s). Translation: FLORES-200 devtest (ja/en/ko → Simplified Chinese, 1012 sentences each, sacreBLEU chrF/BLEU).
 
-- Translator ranking is the same in both scenarios: **Sakura q6k ≈ iq4xs > Hy-MT3-7B (slightly literal) > TranslateGemma-12B ≈ Qwen3.5-9B (more mistranslations)**; choose iq4xs when VRAM is tight.
-- On dialogue, Whisper drops short replies ("うん"), merges lines and emits ten consecutive "ん" around 8 minutes (likely silence hallucination); Qwen3-ASR splits words mid-token, mishears more, and stretches one subtitle to 29.9 s.
-- Example (song): `情けない本当にな` → reference "这样的自己真是丢人" → Sakura "真是丢人啊" (Qwen3.5-9B mistranslates it as "真是可怜").
-- Example (dialogue): `今日も学校に行かないつもりですか?` → "今天也不打算去学校吗？"; `ちょっとお坊ちゃん。` → "喂，少爷。" (Qwen3.5-9B: "稍微听话点，小和尚").
+### 6.1 Final 6 ASR models
+
+| Model | Size | LibriSpeech WER | FLEURS en WER | FLEURS ja CER | FLEURS ko CER | Song CER | Rel. speed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Cohere Transcribe 2.0 Q8_0** | 2.31 GB | **1.397%** | 3.318% | **2.285%** | **4.005%** | 10.0% | 84.3% |
+| **Qwen3-ASR 1.7B Q8_0** | 2.51 GB | 1.629% | **3.181%** | 5.333% | 4.497% | 24.3% | 56.3% |
+| **faster-whisper large-v3 F16** | 3.09 GB | 2.284% | 3.991% | 4.503% | 4.768% | **8.9%** | 22.3% |
+| **faster-whisper large-v3-turbo F16** | 1.62 GB | 1.884% | 4.403% | 4.705% | 4.813% | 10.9% | 88.8% |
+| **Haas-ja-v1.5 F16** | 1.24 GB | — | — | 3.942% | — | 13.1% | **100%** |
+| **Haas-ja-v1.0 F16** | 1.23 GB | — | — | 4.181% | — | 15.6% | 98.4% |
+
+### 6.2 Final 8 offline translation models (FLORES-200, ja/en/ko → zh-Hans)
+
+| Model | Size | Japanese chrF / BLEU | English chrF / BLEU | Korean chrF / BLEU | Avg chrF | Rel. speed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **PLaMo 3 Translate 8B Q6_K** | 7.0 GB | **30.00 / 35.02** | **38.46 / 44.46** | **31.01 / 35.33** | **33.16** | 33.1% |
+| **TranslateGemma 12B Q4_K_M** | 7.3 GB | 29.35 / 34.18 | 36.84 / 42.94 | 30.49 / 34.85 | 32.23 | 29.6% |
+| **Hy-MT3 7B Q4_K_M** | 5.1 GB | 28.04 / 32.72 | 37.16 / 43.73 | 29.06 / 33.88 | 31.42 | 42.7% |
+| **Qwen3.5 9B Q4_K_M** | 5.7 GB | 27.07 / 31.23 | 35.60 / 41.42 | 28.50 / 32.53 | 30.39 | 42.8% |
+| **Sakura-14B v2.0beta1 IQ4_XS** | 8.2 GB | 27.55 / 31.70 | — | — | 27.55 | 29.3% |
+| **Sakura-14B v1.5 IQ4_XS** | 8.2 GB | 26.65 / 30.73 | — | — | 26.65 | 29.5% |
+| **Hy-MT3 1.8B Q8_0** | 1.9 GB | 26.20 / 30.33 | 36.05 / 42.08 | 24.97 / 28.78 | 29.07 | **100%** |
+| **TranslateGemma 4B Q4_K_M** | 2.5 GB | 25.70 / 29.38 | 32.88 / 38.04 | 26.74 / 30.39 | 28.44 | 73.2% |
+
+### 6.3 Scenario recommendations (ASR + translation)
+
+| Scenario | Recommended combination | Why |
+| --- | --- | --- |
+| Default / multilingual formal content | **Cohere Transcribe 2.0 Q8_0 + PLaMo 3 Translate 8B Q6_K** | Best overall ASR (leads en/ja/ko) + best chrF on all three languages, zero failures |
+| Japanese anime / dialogue / visual novels | **Haas-ja-v1.5 F16 + Sakura-14B v2.0beta1 IQ4_XS** | Haas keeps short replies and particles; Sakura is the most natural on dialogue |
+| Japanese songs / singing | **faster-whisper large-v3 (or turbo) + Sakura-14B v2.0beta1 IQ4_XS** | large-v3 has the lowest song CER (8.9%); turbo reaches 10.9% at higher speed |
+| English-first | **Qwen3-ASR 1.7B Q8_0 + PLaMo 3 / Hy-MT3 7B** | Qwen leads FLEURS English (3.18%); Hy-MT3 7B scores 37.16 at only 5.1 GB |
+| Low VRAM / long batch jobs | **faster-whisper large-v3-turbo F16 + TranslateGemma 4B Q4_K_M (or Sakura IQ4_XS)** | 1.62 GB ASR at 88.8% relative speed; 2.5 GB MT with zero failures |
+
+> Formal written text (FLORES) and spoken dialogue/lyrics can rank differently; see report §5.3 for details. After stripping punctuation, Sakura v2 and PLaMo are essentially tied on Japanese (29.78 vs 29.48).
+>
+> **Spoken dialogue / song supplement (2026-12-23, `MODEL_EVAL.md`)**: on a 23:36 Japanese dialogue clip, Haas-ja-v1.5 was the most complete; on the song benchmark, Whisper large-v3-turbo had the lowest CER (12.1%). See **[MODEL_EVAL.md](MODEL_EVAL.md)** for methodology and examples.
 
 ## Download
 
-Get the latest **`VoiceTransl-v1.32-beta5-win-cuda.zip`** from [Releases](https://github.com/loopcc/VoiceTransl-Fix-WinCUDA/releases/) (Windows CUDA, ~1.9 GB, no model weights). Extract and run `VoiceTransl.exe`; models can be downloaded in one click from the Model Settings page based on your VRAM. An NVIDIA GPU driver (CUDA 12) is required.
+Get the latest **`VoiceTransl-v1.32-win-cuda.zip`** and **`VoiceTransl-v1.32-win-cuda-part2.zip`** from [Releases](https://github.com/loopcc/VoiceTransl-Fix-WinCUDA/releases/) (Windows CUDA, ~2.1 GB total, no model weights). GitHub caps a single asset at 2 GB, so the package is split into two zips: **extract both into the same directory** and run `VoiceTransl.exe`; models can be downloaded in one click from the Model Settings page based on your VRAM. An NVIDIA GPU driver (CUDA 12) is required.
 
 Basic usage is the same as upstream (see the [video tutorial](https://www.bilibili.com/video/BV12FjN6iEmz)); for invoking the bundled CLI tools through an Agent, see [SKILL.md](SKILL.md).
 

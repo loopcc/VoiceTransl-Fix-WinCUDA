@@ -13,8 +13,10 @@ import shlex
 import socket
 import tempfile
 
-APP_VERSION = '1.32 beta5'
+APP_VERSION = '1.32'
 REPO_URL = 'https://github.com/loopcc/VoiceTransl-Fix-WinCUDA'
+# 统一模型评测报告（GitHub Pages，docs/model-evaluation.html）
+EVAL_REPORT_URL = 'https://loopcc.github.io/VoiceTransl-Fix-WinCUDA/model-evaluation.html'
 
 # 单实例运行：默认同一安装目录只允许一个 VoiceTransl 进程；gui_settings.yaml 里
 # allow_multi_instance 为 true 时放开（多开）。Windows 用命名互斥体，进程退出即释放。
@@ -213,6 +215,8 @@ from input_utils import (
 from network_utils import is_loopback_endpoint, model_request
 from GalTransl.Thinking import thinking_body
 from haas_compat import ensure_crispasr_compatible_model
+from vokra_whisper_compat import ensure_whisper_compatible_model
+from asr_segment_post import postprocess_cohere_srt
 
 
 NO_TRANSCRIPTION = '不进行听写'
@@ -414,14 +418,8 @@ MODELSCOPE_BASE_URL = 'https://www.modelscope.cn/models/{repo}/resolve/master/{f
 
 # bytes 与官网大小逐一对过；min_vram_mb 是「能装下」的整卡显存门槛（含桌面占用余量）
 MODEL_CATALOG = {
-    'sakura-q6k': {
-        'file': 'sakura-14b-qwen3-v1.5-q6k.gguf',
-        'dir': 'llama',
-        'repo': 'SakuraLLM/Sakura-14B-Qwen3-v1.5-GGUF',
-        'ms_repo': 'sakuraumi/Sakura-14B-Qwen3-v1.5-GGUF',
-        'bytes': 12121937120,
-        'min_vram_mb': 16000,
-    },
+    # Sakura v1.5 只保留 IQ4_XS：与 v1.5 Q6_K 实测（本地 23 分钟对白 / LRC 歌曲 / FLORES）几乎一致，
+    # 但体积 8.2 GB 比 12.1 GB 小约 4 GB，单留一个即可（2027-01-01 按要求去除 v1.5 Q6_K）。
     'sakura-iq4xs': {
         'file': 'sakura-14b-qwen3-v1.5-iq4xs.gguf',
         'dir': 'llama',
@@ -433,13 +431,8 @@ MODEL_CATALOG = {
     # Sakura v2.0beta1（Qwen3 14B）：官方暂只有 HF GGUF 仓库（无魔搭镜像），
     # 请求格式与 v1.5 不同（无 system prompt、前文须原文+译文成对），适配见
     # GalTransl/Backend/SakuraTranslate.py 的 is_sakura_v2_model / build_sakura_messages。
-    'sakura-v2-q6k': {
-        'file': 'sakura-14b-qwen3-v2.0beta1-q6k.gguf',
-        'dir': 'llama',
-        'repo': 'SakuraLLM/Sakura-14B-Qwen3-v2.0beta1-GGUF',
-        'bytes': 12121936160,
-        'min_vram_mb': 16000,
-    },
+    # 只保留 IQ4_XS：FLORES 日语 27.55 vs Q6_K 27.66（差 0.11，bootstrap CI 跨 0），
+    # 体积 8.2 GB 比 12.1 GB 小约 4 GB；2027-01-01 按要求去除 v2 Q6_K。
     'sakura-v2-iq4xs': {
         'file': 'sakura-14b-qwen3-v2.0beta1-iq4xs.gguf',
         'dir': 'llama',
@@ -493,23 +486,20 @@ MODEL_CATALOG = {
         'bytes': 7300793664,
         'min_vram_mb': 12000,
     },
-    'asr-q8': {
-        'file': 'qwen3-asr-1.7b-ja-anime-q8_0.gguf',
-        'dir': 'crispasr',
-        'repo': 'cstr/qwen3-asr-1.7b-ja-anime-GGUF',
-        'ms_repo': 'mysteriov/qwen3-asr-1.7b-ja-anime-GGUF',
-        'bytes': 2506725376,
-        'min_vram_mb': 13000,
+    # PLaMo 3 Translate 8B（Preferred Networks 翻译专用模型，53 种语言，llama.cpp
+    # architecture=plamo3）：不是指令模型，必须按 PFML3 模板逐句请求，由专门的
+    # plamo 本地翻译器（GalTransl/Backend/PlamoTranslate.py）调用；启动时补 -c 8192
+    # 与默认 --chat-template-kwargs（见 _apply_model_runtime_defaults）。
+    'plamo3-translate-8b-q6k': {
+        'file': 'plamo-3-translate-8b.i1-Q6_K.gguf',
+        'dir': 'llama',
+        'repo': 'mradermacher/plamo-3-translate-8b-i1-GGUF',
+        'bytes': 7003017056,
+        'min_vram_mb': 10240,
     },
-    'asr-q4': {
-        'file': 'qwen3-asr-1.7b-ja-anime-q4_k.gguf',
-        'dir': 'crispasr',
-        'repo': 'cstr/qwen3-asr-1.7b-ja-anime-GGUF',
-        'ms_repo': 'mysteriov/qwen3-asr-1.7b-ja-anime-GGUF',
-        'bytes': 1490917376,
-        'min_vram_mb': 0,
-    },
-    # Qwen3-ASR 1.7B 通用多语言版（30 种语言 + 22 种中文方言），适合非日语内容
+    # Qwen3-ASR 1.7B 只保留常规多语言版 Q8_0（30 种语言 + 22 种中文方言）。
+    # 日语动画微调版（ja-anime q4/q8）和通用版 Q4 已按用户要求于 2027-01-01 去除：
+    # 基准测试里动画微调/低量化版本不占优，维护多个变体没有意义。
     'asr-qwen3-q8': {
         'file': 'qwen3-asr-1.7b-q8_0.gguf',
         'dir': 'crispasr',
@@ -517,14 +507,6 @@ MODEL_CATALOG = {
         'ms_repo': 'mysteriov/qwen3-asr-1.7b-GGUF',
         'bytes': 2506723200,
         'min_vram_mb': 13000,
-    },
-    'asr-qwen3-q4': {
-        'file': 'qwen3-asr-1.7b-q4_k.gguf',
-        'dir': 'crispasr',
-        'repo': 'cstr/qwen3-asr-1.7b-GGUF',
-        'ms_repo': 'mysteriov/qwen3-asr-1.7b-GGUF',
-        'bytes': 1490915200,
-        'min_vram_mb': 0,
     },
     # Faster-Whisper（CTranslate2）版 Whisper：模型是目录（model.bin + config.json +
     # tokenizer.json + vocabulary.json + preprocessor_config.json），放在
@@ -586,6 +568,21 @@ MODEL_CATALOG = {
         'min_vram_mb': 0,
         'download_url': 'https://hf-mirror.com/third-intelligence/Haas-ja-v1.5-GGUF/resolve/main/haas-ja-v1.5-f16.gguf',
     },
+    # 2026-12-29 新增的 4 个听写模型里现只剩 cohere-transcribe-2.0（2027-01-01 按基准结果清理）：
+    # - cohere-transcribe-2.0：Cohere Transcribe 2（14 语种）。注意 handy-computer 仓库的
+    #   transcribe.cpp GGUF（arch=cohere_v2）不是 CrispASR 布局，CrispASR 只认
+    #   arch=cohere-transcribe-v2 的 cstr/cohere-transcribe-2.0-GGUF，这里取后者同权重 Q8_0，
+    #   走 CrispASR 的 cohere_v2 后端。2027-01-01：Cohere 只保留这一个模型，旧的
+    #   cohere-asr-ja-v0.1（03-2026 微调）和旧代 03-2026 基座均已去除（基准全面落后于 2.0）。
+    # - kotoba-whisper-v2.2（7.14% / 歌曲 41.3%）与 reazonspeech-nemo-v2-f16（6.95% / 歌曲 24.3%）
+    #   在基准里明显落后，已按用户要求于 2027-01-01 去除；vokra_whisper_compat 仍保留供通用 Vokra GGUF 使用。
+    'asr-cohere-v2-q8': {
+        'file': 'cohere-transcribe-2-q8_0.gguf',
+        'dir': 'crispasr',
+        'repo': 'cstr/cohere-transcribe-2.0-GGUF',
+        'bytes': 2313732064,
+        'min_vram_mb': 0,
+    },
     'aligner-f16': {
         'file': 'qwen3-forced-aligner-0.6b-f16.gguf',
         'dir': 'crispasr',
@@ -612,23 +609,20 @@ MODEL_CATALOG = {
 }
 
 MODEL_LABELS = {
-    'sakura-q6k': ('Sakura 14B Qwen3 v1.5 · q6k（质量最高）· 擅长日语→中文', 12.1),
-    'sakura-iq4xs': ('Sakura 14B Qwen3 v1.5 · iq4xs（省显存）· 擅长日语→中文', 8.2),
-    'sakura-v2-q6k': ('Sakura 14B Qwen3 v2.0beta1 · q6k（质量最高）· 擅长日语→中文', 12.1),
-    'sakura-v2-iq4xs': ('Sakura 14B Qwen3 v2.0beta1 · iq4xs（省显存）· 擅长日语→中文', 8.2),
+    'sakura-iq4xs': ('Sakura 14B Qwen3 v1.5 · iq4xs · 擅长日语→中文', 8.2),
+    'sakura-v2-iq4xs': ('Sakura 14B Qwen3 v2.0beta1 · iq4xs · 擅长日语→中文', 8.2),
     'llamacpp-qwen35-9b': ('Qwen3.5 9B 通用本地模型 · Q4_K_M · 擅长中/英/日等多语言', 5.7),
     'hy-mt3-1.8b-q8': ('Hy-MT3-1.8B 腾讯混元翻译 · Q8_0 · 擅长中/英/日等 102 种语言', 1.9),
     'hy-mt3-7b-q4': ('Hy-MT3-7B 腾讯混元翻译 · Q4_K_M · 擅长中/英/日等 102 种语言', 5.1),
     'translategemma-4b-q4': ('TranslateGemma 4B 谷歌翻译模型 · Q4_K_M · 擅长中/英/日等 55 种语言', 2.5),
     'translategemma-12b-q4': ('TranslateGemma 12B 谷歌翻译模型 · Q4_K_M · 擅长中/英/日等 55 种语言', 7.3),
-    'asr-q8': ('Qwen3-ASR 1.7B 日文动画 · q8_0 · 擅长日语动画/游戏', 2.5),
-    'asr-q4': ('Qwen3-ASR 1.7B 日文动画 · q4_k · 擅长日语动画/游戏', 1.5),
+    'plamo3-translate-8b-q6k': ('PLaMo 3 Translate 8B 日语翻译专用模型 · i1-Q6_K · 53 种语言（需选 plamo 本地翻译器）', 7.0),
     'asr-qwen3-q8': ('Qwen3-ASR 1.7B 多语言 · q8_0 · 擅长 30 种语言+22 种中文方言', 2.5),
-    'asr-qwen3-q4': ('Qwen3-ASR 1.7B 多语言 · q4_k · 擅长 30 种语言+22 种中文方言', 1.5),
     'asr-fw-large-v3': ('Faster-Whisper large-v3 · CTranslate2 f16 · 精调版（无 VAD 吞句/幻听清理）· 多语言精度最高（约 14x 实时）', 2.9),
     'asr-fw-turbo': ('Faster-Whisper large-v3-turbo · CTranslate2 f16 · 精调版（无 VAD 吞句/幻听清理）· 多语言、速度快（约 40x 实时）', 1.5),
     'asr-haas-f16': ('Haas-ja-v1.0 日语专家 · f16', 1.2),
     'asr-haas-v15-f16': ('Haas-ja-v1.5 日语专家 · f16', 1.2),
+    'asr-cohere-v2-q8': ('Cohere Transcribe 2.0 多语言 · Q8_0 · 14 种语言', 2.4),
     'aligner-f16': ('Qwen3 强制对齐 0.6B · f16 · 支持中/英/日等 11 种语言', 1.8),
     'aligner-q4': ('Qwen3 强制对齐 0.6B · q4_k · 支持中/英/日等 11 种语言', 0.5),
     'vad': ('FireRed VAD 语音活动检测', 0.002),
@@ -643,23 +637,274 @@ MODEL_DOWNLOAD_GROUPS = {
         'asr-fw-turbo',
         'asr-fw-large-v3',
         'asr-qwen3-q8',
-        'asr-qwen3-q4',
-        'asr-q8',
-        'asr-q4',
+        'asr-cohere-v2-q8',
     ),
     'aligner': ('aligner-f16', 'aligner-q4'),
     'translation': (
-        'sakura-q6k',
         'sakura-iq4xs',
-        'sakura-v2-q6k',
         'sakura-v2-iq4xs',
         'llamacpp-qwen35-9b',
         'hy-mt3-1.8b-q8',
         'hy-mt3-7b-q4',
         'translategemma-4b-q4',
         'translategemma-12b-q4',
+        'plamo3-translate-8b-q6k',
     ),
 }
+
+
+# ==== ASR 下载列表的 FLEURS 分数（2027-01-01 最终评测；百分数，越低越好）====
+# 日语/韩语为 FLEURS CER，英语为 FLEURS WER；仅收录有该语种测试结果的模型（无则显示 "-"）。
+ASR_FLEURS_SCORES = {
+    'asr-cohere-v2-q8': {'ja': 2.285, 'en': 3.318, 'ko': 4.005},
+    'asr-haas-v15-f16': {'ja': 3.942},
+    'asr-haas-f16': {'ja': 4.181},
+    'asr-fw-large-v3': {'ja': 4.503, 'en': 3.991, 'ko': 4.768},
+    'asr-fw-turbo': {'ja': 4.705, 'en': 4.403, 'ko': 4.813},
+    'asr-qwen3-q8': {'ja': 5.333, 'en': 3.181, 'ko': 4.497},
+}
+ASR_SCORE_LANGUAGES = (
+    ('ja', '日语', 'CER'),
+    ('en', '英语', 'WER'),
+    ('ko', '韩语', 'CER'),
+)
+# 下载列表默认顺序与界面/截图一致；点击语言表头时按该语言 FLEURS 分数升序（最好在前）。
+ASR_DOWNLOAD_ORDER = (
+    'asr-cohere-v2-q8',
+    'asr-haas-v15-f16',
+    'asr-haas-f16',
+    'asr-fw-large-v3',
+    'asr-fw-turbo',
+    'asr-qwen3-q8',
+)
+ASR_MODEL_DISPLAY_NAMES = {
+    'asr-cohere-v2-q8': 'Cohere Transcribe 2.0 Q8_0',
+    'asr-haas-v15-f16': 'Haas-ja-v1.5 F16',
+    'asr-haas-f16': 'Haas-ja-v1.0 F16',
+    'asr-fw-large-v3': 'faster-whisper large-v3 F16',
+    'asr-fw-turbo': 'faster-whisper large-v3-turbo F16',
+    'asr-qwen3-q8': 'Qwen3-ASR 1.7B Q8_0',
+}
+# 转写速度（× 实时，越高越快）：来自 jobs/asr-bench/scores_*_fleurs_ja.json 的 FLEURS 日语实测
+ASR_SPEED_SCORES = {
+    'asr-cohere-v2-q8': 62.22,
+    'asr-haas-v15-f16': 73.84,
+    'asr-haas-f16': 72.66,
+    'asr-fw-large-v3': 16.47,
+    'asr-fw-turbo': 65.58,
+    'asr-qwen3-q8': 41.54,
+}
+
+
+def asr_combined_score(key):
+    """综合分数：该模型已测试语种的 FLEURS 分数等权平均（越低越好）；没有成绩返回 None。
+
+    日语/韩语为 CER、英语为 WER；Haas 两个模型只有日语成绩，综合分即日语分。
+    """
+    scores = ASR_FLEURS_SCORES.get(key) or {}
+    if not scores:
+        return None
+    return sum(scores.values()) / len(scores)
+
+
+def _asr_base_keys():
+    group = list(MODEL_DOWNLOAD_GROUPS.get('asr', ()))
+    base = [key for key in ASR_DOWNLOAD_ORDER if key in group]
+    base += [key for key in group if key not in base]
+    return base
+
+
+def asr_download_sorted(language='ja'):
+    """按指定语言的 FLEURS 分数升序（越低越好）；language='speed' 按转写速度降序（越快越好）；
+    language 缺省/未知时默认按日语排序，无成绩排最后。"""
+    if language == 'speed':
+        def _speed_key(key):
+            score = ASR_SPEED_SCORES.get(key)
+            return (score is None, -(score if score is not None else 0.0))
+        return sorted(_asr_base_keys(), key=_speed_key)
+    valid = {code for code, _label, _metric in ASR_SCORE_LANGUAGES}
+    lang = language if language in valid else 'ja'
+
+    def _sort_key(key):
+        score = ASR_FLEURS_SCORES.get(key, {}).get(lang)
+        return (score is None, score if score is not None else 0.0)
+
+    return sorted(_asr_base_keys(), key=_sort_key)
+
+
+def asr_download_keys():
+    """当前下载组里的 ASR 模型键，默认按日语分数升序（越好越靠前）。"""
+    return asr_download_sorted('ja')
+
+
+# ==== 离线翻译模型 FLORES 分数（2027-01-01 本机实测，越高越好）====
+# FLORES-200 devtest 1012 句，各语言 -> 简体中文的 chrF（sacreBLEU chrF2，0-100）；
+# 只收录该语种支持且已测的模型；Sakura 系列仅支持日语，只测日语。
+TRANSLATION_CHRF_SCORES = {
+    'sakura-iq4xs': {'ja': 26.65},
+    'sakura-v2-iq4xs': {'ja': 27.55},
+    'llamacpp-qwen35-9b': {'ja': 27.07, 'en': 35.60, 'ko': 28.50},
+    'hy-mt3-1.8b-q8': {'ja': 26.20, 'en': 36.05, 'ko': 24.97},
+    'hy-mt3-7b-q4': {'ja': 28.04, 'en': 37.16, 'ko': 29.06},
+    'translategemma-4b-q4': {'ja': 25.70, 'en': 32.88, 'ko': 26.74},
+    'translategemma-12b-q4': {'ja': 29.35, 'en': 36.84, 'ko': 30.49},
+    'plamo3-translate-8b-q6k': {'ja': 30.00, 'en': 38.46, 'ko': 31.01},
+}
+TRANSLATION_DOWNLOAD_ORDER = (
+    'sakura-iq4xs',
+    'sakura-v2-iq4xs',
+    'llamacpp-qwen35-9b',
+    'hy-mt3-1.8b-q8',
+    'hy-mt3-7b-q4',
+    'translategemma-4b-q4',
+    'translategemma-12b-q4',
+    'plamo3-translate-8b-q6k',
+)
+TRANSLATION_MODEL_DISPLAY_NAMES = {
+    'sakura-iq4xs': 'Sakura-14B v1.5 IQ4_XS',
+    'sakura-v2-iq4xs': 'Sakura-14B v2.0beta1 IQ4_XS',
+    'llamacpp-qwen35-9b': 'Qwen3.5 9B Q4_K_M',
+    'hy-mt3-1.8b-q8': 'Hy-MT3 1.8B Q8_0',
+    'hy-mt3-7b-q4': 'Hy-MT3 7B Q4_K_M',
+    'translategemma-4b-q4': 'TranslateGemma 4B Q4_K_M',
+    'translategemma-12b-q4': 'TranslateGemma 12B Q4_K_M',
+    'plamo3-translate-8b-q6k': 'PLaMo 3 Translate 8B Q6_K',
+}
+# 生成速度（tok/s，越高越快）：2027-01-01 本机单流实测，llama-server /completion，n_predict=96、
+# 相同日语提示、3 次取中位数（jobs/mt-bench/bench_speed.py → translation_speeds.json）
+TRANSLATION_SPEED_SCORES = {
+    'plamo3-translate-8b-q6k': 79.2,
+    'translategemma-12b-q4': 70.8,
+    'hy-mt3-7b-q4': 102.3,
+    'sakura-v2-iq4xs': 70.1,
+    'llamacpp-qwen35-9b': 102.5,
+    'sakura-iq4xs': 70.5,
+    'hy-mt3-1.8b-q8': 239.3,
+    'translategemma-4b-q4': 175.1,
+}
+
+
+def translation_combined_score(key):
+    """翻译模型综合分数：已测语种 FLORES chrF 等权平均（越高越好）；没有成绩返回 None。"""
+    scores = TRANSLATION_CHRF_SCORES.get(key) or {}
+    if not scores:
+        return None
+    return sum(scores.values()) / len(scores)
+
+
+def _translation_base_keys():
+    group = list(MODEL_DOWNLOAD_GROUPS.get('translation', ()))
+    base = [key for key in TRANSLATION_DOWNLOAD_ORDER if key in group]
+    base += [key for key in group if key not in base]
+    return base
+
+
+def translation_download_keys():
+    """翻译模型默认顺序：按日语 FLORES chrF 降序（越高越好，缺分排最后）。"""
+    return translation_download_sorted('ja')
+
+
+def translation_download_sorted(language='ja'):
+    """按指定语言 FLORES chrF 降序（越高越好）；language='speed' 按生成速度降序（越快越好）；
+    language 缺省/未知时默认日语，缺分排最后。"""
+    if language == 'speed':
+        def _speed_key(key):
+            score = TRANSLATION_SPEED_SCORES.get(key)
+            return (score is None, -(score if score is not None else 0.0))
+        return sorted(_translation_base_keys(), key=_speed_key)
+    lang = language if language in ('ja', 'en', 'ko') else 'ja'
+
+    def _key(key):
+        score = TRANSLATION_CHRF_SCORES.get(key, {}).get(lang)
+        return (score is None, -(score if score is not None else 0.0))
+    return sorted(_translation_base_keys(), key=_key)
+
+
+# ==== 下载列表里每列“最佳分数”的绿色高亮（ASR 越低越好，翻译越高越好）====
+def _asr_best_values(keys):
+    """返回 {语言: 该列最好分数}，用于给 ASR 弹层每列最优值标绿。"""
+    best = {}
+    for code, _label, _metric in ASR_SCORE_LANGUAGES:
+        values = [ASR_FLEURS_SCORES.get(k, {}).get(code) for k in keys]
+        values = [v for v in values if v is not None]
+        if values:
+            best[code] = min(values)
+    speeds = [ASR_SPEED_SCORES.get(k) for k in keys]
+    speeds = [v for v in speeds if v is not None]
+    if speeds:
+        best['speed'] = max(speeds)
+    return best
+
+
+def _translation_best_values(keys):
+    """返回 {语言: 该列最好分数}，用于给翻译弹层每列最优值标绿。"""
+    best = {}
+    for code, _label, _metric in ASR_SCORE_LANGUAGES:
+        values = [TRANSLATION_CHRF_SCORES.get(k, {}).get(code) for k in keys]
+        values = [v for v in values if v is not None]
+        if values:
+            best[code] = max(values)
+    speeds = [TRANSLATION_SPEED_SCORES.get(k) for k in keys]
+    speeds = [v for v in speeds if v is not None]
+    if speeds:
+        best['speed'] = max(speeds)
+    return best
+
+
+def _is_best_score(value, best_value) -> bool:
+    if value is None or best_value is None:
+        return False
+    return abs(value - best_value) < 1e-9
+
+
+def _speed_percentages(keys, scores):
+    """相对速度百分比：以本组最快模型为 100%，其余按 score / max_score * 100 向下折算；
+    没有速度数据的模型不参与。"""
+    valid = [k for k in keys if scores.get(k) is not None]
+    if not valid:
+        return {}
+    top = max(float(scores[k]) for k in valid)
+    if top <= 0:
+        return {}
+    return {k: float(scores[k]) / top * 100.0 for k in valid}
+
+
+def _make_speed_percent_label(pct, base_obj, tip_key):
+    """相对速度标签：最快（100%）绿色加粗，缺数据显示灰色 '-'。"""
+    if pct is None:
+        text, obj_name, tip = '-', base_obj + 'Dash', ''
+    else:
+        is_top = pct >= 99.999
+        text = '100%' if is_top else f'{pct:.1f}%'
+        obj_name = base_obj + ('Best' if is_top else 'Value')
+        tip = _(tip_key, value='100' if is_top else f'{pct:.1f}')
+    label = QLabel(text)
+    label.setObjectName(obj_name)
+    label.setAlignment(Qt.AlignCenter)
+    label.setFixedWidth(92)
+    label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+    if tip:
+        label.setToolTip(tip)
+    return label
+
+
+def _make_score_label(value, base_obj, fmt, is_best=False, tip='', width=62):
+    """生成一个分数 QLabel；首名用 *Best 样式（绿色），缺失显示灰色 '-'。"""
+    if value is None:
+        text = '-'
+        obj_name = base_obj + 'Dash'
+        tip = ''
+    else:
+        text = fmt.format(value)
+        obj_name = base_obj + ('Best' if is_best else 'Value')
+    label = QLabel(text)
+    label.setObjectName(obj_name)
+    label.setAlignment(Qt.AlignCenter)
+    label.setFixedWidth(width)
+    label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+    if tip:
+        label.setToolTip(tip)
+    return label
 
 
 def model_path(key: str) -> Path:
@@ -779,6 +1024,17 @@ def _apply_model_runtime_defaults(command, model_file):
     if 'hy-mt3' in name or 'translategemma' in name:
         if not _command_has_option(command, ('-c', '--ctx-size')):
             command = list(command) + ['-c', '8192']
+    if 'plamo' in name:
+        # PLaMo 3 Translate 8B：原生上下文 262144，不限制会按默认值吃掉巨量 KV 缓存；
+        # 翻译批次 8192 足够。GGUF 内的 jinja 模板要求 target_lang 参数（缺参会在
+        # llama-server 启动时做模板解析校验直接报错退出），而正式翻译由 PlamoTranslate
+        # 走 /v1/completions 直接发 PFML3 原始文本、不经过 chat 模板；这里沿用
+        # TranslateGemma 的做法：--no-jinja + 内置 chatml，仅让健康检查/可用性检测
+        # 的 /v1/chat/completions 能正常返回，不依赖 GGUF 的 jinja 模板。
+        if not _command_has_option(command, ('-c', '--ctx-size')):
+            command = list(command) + ['-c', '8192']
+        if not _command_has_option(command, ('--chat-template', '--chat-template-file')):
+            command = list(command) + ['--no-jinja', '--chat-template', 'chatml']
     return command
 
 
@@ -790,16 +1046,18 @@ def _model_matches_local_translator(translator, model_file):
         return False
     if 'sakura' in translator_name:
         return 'sakura' in file_name
+    if 'plamo' in translator_name:
+        return 'plamo' in file_name
     if 'llamacpp' in translator_name:
-        return 'sakura' not in file_name
+        return 'sakura' not in file_name and 'plamo' not in file_name
     return False
 
 
 def pick_local_model_for_translator(translator, files, current=None):
     """按本地翻译器挑选匹配的离线模型。
 
-    current 已匹配时保持不动（例如用户在两个 Sakura 量化版本里手选过 iq4xs）；
-    否则优先取推荐项（Sakura 优先 q6k，通用模型取第一个非 sakura 文件）。
+    current 已匹配时保持不动（例如用户在 Sakura 量化/版本间手选过某个）；
+    否则优先取下载组推荐顺序（Sakura v1.5 只保留 iq4xs，排在 v2 之前），通用模型取第一个非 sakura 文件。
     """
     available = [str(name) for name in files if name]
     if not available:
@@ -810,8 +1068,14 @@ def pick_local_model_for_translator(translator, files, current=None):
     if 'sakura' in translator_name:
         candidates = [name for name in available if 'sakura' in name.lower()]
         preferred = [MODEL_CATALOG[k]['file'] for k in MODEL_DOWNLOAD_GROUPS['translation']]
+    elif 'plamo' in translator_name:
+        candidates = [name for name in available if 'plamo' in name.lower()]
+        preferred = [MODEL_CATALOG['plamo3-translate-8b-q6k']['file']]
     elif 'llamacpp' in translator_name:
-        candidates = [name for name in available if 'sakura' not in name.lower()]
+        candidates = [
+            name for name in available
+            if 'sakura' not in name.lower() and 'plamo' not in name.lower()
+        ]
         preferred = []
     else:
         return None
@@ -896,15 +1160,14 @@ def recommend_local_models(total_vram_mb):
     """按整卡显存给出「能跑」的本地模型组合；装不下返回 None。
 
     实测（RTX 4080S 16 GB，2026-12-12）：
-      · Sakura q6k 权重 11.29 GB，实际占用约 15.0 GB → 需要整卡 ≥ 16 GB
       · Sakura iq4xs 权重 7.62 GB，实际占用约 10.3 GB → 需要整卡 ≥ 11 GB
       · 听写 + 对齐峰值能到 12.4 GB（长音频），小卡必须降量化并用分段
+    2027-01-01 起 v1.5 只保留 iq4xs（与 q6k 实测几乎一致、体积小 4 GB），
+    所以 16 GB 卡也只推荐 sakura-iq4xs；v2 Q6_K 仍可从下载列表手动选。
     """
     if not total_vram_mb:
         return None
-    if total_vram_mb >= MODEL_CATALOG['sakura-q6k']['min_vram_mb']:
-        translation = 'sakura-q6k'
-    elif total_vram_mb >= MODEL_CATALOG['sakura-iq4xs']['min_vram_mb']:
+    if total_vram_mb >= MODEL_CATALOG['sakura-iq4xs']['min_vram_mb']:
         translation = 'sakura-iq4xs'
     else:
         return None
@@ -1161,11 +1424,21 @@ def _recommended_backend_for_model(model_file):
         return 'haas'
     if 'qwen3-asr' in name:
         return 'qwen3-1.7b'
+    if 'kotoba-whisper' in name or 'vokra' in name:
+        # Vokra GGUF 会在 _build_crispasr_command 里按需转成 whisper.cpp 旧 GGML
+        return 'whisper'
+    if 'reazonspeech' in name:
+        # 模型卡推荐走 parakeet 后端（backends.json 里也有 reazonspeech 别名）
+        return 'parakeet'
     if 'parakeet' in name:
         return 'parakeet'
     if 'canary' in name:
         return 'canary'
     if 'cohere' in name:
+        # Cohere 只保留 Cohere Transcribe 2.0（GGUF arch=cohere_v2）；旧的
+        # cohere-asr-ja-v0.1（arch=cohere-transcribe）已去除，通用分支仅作兜底。
+        if 'transcribe-2' in name or '2.0' in name or 'cohere_v2' in name or 'cohere-transcribe-2' in name:
+            return 'cohere_v2'
         return 'cohere'
     if 'granite' in name:
         return 'granite'
@@ -1253,6 +1526,34 @@ def _set_command_option(command, option_names, preferred_option, value):
     command.extend([preferred_option, value])
 
 
+def _uses_cohere_segment_fix(backend=None, model_file=''):
+    """Cohere 后端（含 cohere_v2）需要关闭 CrispASR 的 --split-on-punct 并重建句级字幕。"""
+    backend_name = str(backend or '').strip().lower()
+    if not backend_name:
+        backend_name = str(_recommended_backend_for_model(model_file) or '').strip().lower()
+    if backend_name in ('cohere_v2', 'cohere'):
+        return True
+    return 'cohere-transcribe' in Path(str(model_file or '')).name.lower()
+
+
+def _strip_command_options(command, names):
+    """Remove option flags (and their separate values) from a command list."""
+    options = set(names)
+    result = []
+    skip_value = False
+    for token in command:
+        if skip_value:
+            skip_value = False
+            continue
+        if token in options:
+            skip_value = True
+            continue
+        if any(opt.startswith('--') and token.startswith(opt + '=') for opt in options):
+            continue
+        result.append(token)
+    return result
+
+
 def _build_crispasr_command(
     input_file, output_file, model_file, language, param_crispasr,
     aligner_file=None, backend=None, max_chars=None,
@@ -1271,6 +1572,10 @@ def _build_crispasr_command(
     # 不认（报 no supported transducer predictor）。这里按需转换成兼容布局并缓存，
     # v1.0 模型与已是 CrispASR 布局的文件原样返回。
     model_path = Path(ensure_crispasr_compatible_model(
+        model_path, log=lambda message: print(f'[INFO] {message}', flush=True),
+    ))
+    # Vokra 布局的 Whisper GGUF（kotoba-whisper-v2.2）转成 whisper.cpp 旧 GGML 并缓存
+    model_path = Path(ensure_whisper_compatible_model(
         model_path, log=lambda message: print(f'[INFO] {message}', flush=True),
     ))
 
@@ -1307,6 +1612,13 @@ def _build_crispasr_command(
         raise ValueError('CrispASR param.txt is empty')
     _set_command_option(command, ('--backend',), '--backend', selected_backend)
     _set_command_option(command, ('--aligner-model', '-am'), '--aligner-model', str(aligner_path.resolve()))
+    if _uses_cohere_segment_fix(selected_backend, model_file):
+        # Cohere 的 --split-on-punct 会把日文连续词切成单字碎片（如「気」「持ちいい。」），
+        # 关闭它并在 _process_single_audio 里用 --output-json-full 的词级时间戳重建句级字幕。
+        command = _strip_command_options(command, ('--split-on-punct', '-sp'))
+        if not any(t in ('--output-json-full', '-ojf') or t.startswith('--output-json-full=')
+                   for t in command):
+            command.append('--output-json-full')
     if max_chars is not None and int(max_chars) > 0:
         # Remove every spelling so a later template argument cannot override the slider.
         filtered = []
@@ -1440,6 +1752,7 @@ ONLINE_TRANSLATOR_MAPPING = {
     'OpenAI': 'https://api.openai.com',
     'Ollama': 'http://localhost:11434',
     "llamacpp（通用本地模型）": "http://localhost:8989",
+    "plamo（PLaMo 本地翻译模型）": "http://localhost:8989",
 }
 
 TRANSLATOR_SUPPORTED = [
@@ -1449,7 +1762,7 @@ TRANSLATOR_SUPPORTED = [
 
 LOCAL_TRANSLATOR_SUPPORTED = [
     translator for translator in TRANSLATOR_SUPPORTED
-    if 'sakura' in translator or 'llamacpp' in translator
+    if 'sakura' in translator or 'llamacpp' in translator or 'plamo' in translator
 ]
 ONLINE_TRANSLATOR_SUPPORTED = [
     translator for translator in TRANSLATOR_SUPPORTED
@@ -3011,6 +3324,384 @@ class _GrayDisabledSlider(QSlider):
         self.update()
 
 
+class _ClickableLabel(QLabel):
+    clicked = pyqtSignal()
+
+    def __init__(self, text='', parent=None):
+        super().__init__(text, parent)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover, True)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+
+class _AsrScoreRow(QFrame):
+    clicked = pyqtSignal(str)
+
+    def __init__(self, key, name, scores, best=None, present=False,
+                 size_gb=0, speed_pct=None, parent=None):
+        super().__init__(parent)
+        self._key = key
+        best = best or {}
+        self.setObjectName('asrScoreRow')
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setCursor(Qt.PointingHandCursor)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(6, 6, 6, 6)
+        lay.setSpacing(4)
+        status_label = QLabel(
+            _('download_status_downloaded' if present else 'download_status_not_downloaded'))
+        status_label.setObjectName('asrStatusDownloaded' if present else 'asrStatusMissing')
+        status_label.setAlignment(Qt.AlignCenter)
+        status_label.setFixedWidth(88)
+        status_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        lay.addWidget(status_label)
+        name_label = QLabel(name)
+        name_label.setObjectName('asrModelName')
+        name_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        name_label.setMinimumWidth(236)
+        lay.addWidget(name_label, 1)
+        size_label = QLabel(f'{size_gb:.1f} GB')
+        size_label.setObjectName('asrModelSize')
+        size_label.setAlignment(Qt.AlignCenter)
+        size_label.setFixedWidth(62)
+        size_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        lay.addWidget(size_label)
+        for code, label, metric in ASR_SCORE_LANGUAGES:
+            value = scores.get(code)
+            tip = ''
+            if value is not None:
+                tip = _('asr_score_tooltip', lang=label, metric=metric, value=f'{value:.3f}')
+            lay.addWidget(_make_score_label(
+                value, 'asrScore', '{:.3f}%', _is_best_score(value, best.get(code)), tip))
+        lay.addWidget(_make_speed_percent_label(
+            speed_pct, 'asrSpeed', 'asr_speed_tooltip'))
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.clicked.emit(self._key)
+        super().mouseReleaseEvent(event)
+
+
+class _AsrDownloadPopup(QDialog):
+    """ASR 模型下载弹层：显示模型 × 日语/英语/韩语 FLEURS 分数；点语言表头按该语种排序。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowFlags(Qt.Popup | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self._sort_lang = 'ja'
+        self.selected_key = None
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        card = QFrame(self)
+        card.setObjectName('asrScoreCard')
+        outer.addWidget(card)
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(14, 10, 14, 12)
+        card_layout.setSpacing(2)
+
+        header = QHBoxLayout()
+        header.setContentsMargins(6, 0, 6, 4)
+        header.setSpacing(4)
+        status_header = QLabel(_('download_status_header'))
+        status_header.setObjectName('asrStatusHeader')
+        status_header.setAlignment(Qt.AlignCenter)
+        status_header.setFixedWidth(88)
+        header.addWidget(status_header)
+        self._default_note = _ClickableLabel(_('asr_score_default_note'))
+        self._default_note.setObjectName('asrDefaultNote')
+        self._default_note.setMinimumWidth(236)
+        self._default_note.setToolTip(_('asr_score_default_note_tip'))
+        self._default_note.clicked.connect(
+            lambda: QtGui.QDesktopServices.openUrl(
+                QtCore.QUrl(EVAL_REPORT_URL + '#asr')))
+        header.addWidget(self._default_note, 1)
+        size_header = QLabel(_('score_header_size'))
+        size_header.setObjectName('asrSizeHeader')
+        size_header.setAlignment(Qt.AlignCenter)
+        size_header.setFixedWidth(62)
+        header.addWidget(size_header)
+        self._header_labels = {}
+        for code, label, metric in ASR_SCORE_LANGUAGES:
+            lbl = _ClickableLabel(_('asr_score_header_' + code))
+            lbl.setAlignment(Qt.AlignCenter)
+            lbl.setFixedWidth(62)
+            lbl.setToolTip(_('asr_score_header_tip', lang=label, metric=metric))
+            lbl.clicked.connect(lambda lang=code: self._set_sort(lang))
+            header.addWidget(lbl)
+            self._header_labels[code] = lbl
+        self._speed_header = _ClickableLabel(_('asr_score_speed_header'))
+        self._speed_header.setAlignment(Qt.AlignCenter)
+        self._speed_header.setFixedWidth(92)
+        self._speed_header.setToolTip(_('asr_score_speed_header_tip'))
+        self._speed_header.clicked.connect(lambda: self._set_sort('speed'))
+        header.addWidget(self._speed_header)
+        card_layout.addLayout(header)
+
+        self._rows_layout = QVBoxLayout()
+        self._rows_layout.setContentsMargins(0, 0, 0, 0)
+        self._rows_layout.setSpacing(0)
+        card_layout.addLayout(self._rows_layout)
+
+        self.setStyleSheet("""
+QFrame#asrScoreCard { background-color: #FFFFFF; border: 1px solid #D5DAE3; border-radius: 10px; }
+QLabel#asrStatusHeader { color: #4B5563; font-size: 9pt; font-weight: 600; padding: 4px 2px; }
+QLabel#asrSizeHeader { color: #4B5563; font-size: 9pt; font-weight: 600; padding: 4px 2px; }
+QLabel#asrStatusDownloaded { color: #2563EB; font-size: 9pt; font-weight: 600; }
+QLabel#asrStatusMissing { color: #9AA3AF; font-size: 9pt; }
+QLabel#asrModelName { color: #1F2937; font-size: 10pt; }
+QLabel#asrModelSize { color: #4B5563; font-size: 9pt; }
+QLabel#asrDefaultNote { color: #2563EB; font-size: 9pt; padding: 4px 2px; text-decoration: underline; }
+QLabel#asrDefaultNote:hover { color: #1D4ED8; }
+QLabel#asrScoreValue { color: #1F2937; font-size: 10pt; }
+QLabel#asrScoreBest { color: #16A34A; font-size: 10pt; font-weight: 700; }
+QLabel#asrScoreDash { color: #9AA3AF; font-size: 10pt; }
+QLabel#asrSpeedValue { color: #1F2937; font-size: 9pt; }
+QLabel#asrSpeedBest { color: #16A34A; font-size: 9pt; font-weight: 700; }
+QLabel#asrSpeedDash { color: #9AA3AF; font-size: 9pt; }
+QLabel#asrHeader { color: #4B5563; font-size: 10pt; font-weight: 600; padding: 4px 2px; border-radius: 6px; }
+QLabel#asrHeader:hover { background-color: #EEF4FF; color: #2563EB; }
+QLabel#asrHeaderActive { color: #2563EB; font-size: 10pt; font-weight: 700; padding: 4px 2px; border-radius: 6px; background-color: #E8F1FF; }
+QFrame#asrScoreRow { background-color: transparent; border-radius: 6px; }
+QFrame#asrScoreRow:hover { background-color: #F2F6FD; }
+""")
+        self._rebuild()
+
+    def _set_sort(self, lang):
+        self._sort_lang = lang
+        self._rebuild()
+        self.adjustSize()
+
+    def _rebuild(self):
+        while self._rows_layout.count():
+            item = self._rows_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        for code, lbl in self._header_labels.items():
+            active = (code == self._sort_lang)
+            base = _('asr_score_header_' + code)
+            lbl.setText(base + (' ↑' if active else ''))
+            lbl.setObjectName('asrHeaderActive' if active else 'asrHeader')
+            style = lbl.style()
+            if style is not None:
+                style.unpolish(lbl)
+                style.polish(lbl)
+        speed_active = self._sort_lang == 'speed'
+        self._speed_header.setText(
+            _('asr_score_speed_header') + (' ↓' if speed_active else ''))
+        self._speed_header.setObjectName('asrHeaderActive' if speed_active else 'asrHeader')
+        speed_style = self._speed_header.style()
+        if speed_style is not None:
+            speed_style.unpolish(self._speed_header)
+            speed_style.polish(self._speed_header)
+        keys = asr_download_sorted(self._sort_lang)
+        best = _asr_best_values(keys)
+        speed_pcts = _speed_percentages(keys, ASR_SPEED_SCORES)
+        for key in keys:
+            name = ASR_MODEL_DISPLAY_NAMES.get(key)
+            if not name:
+                name = MODEL_LABELS.get(key, (key,))[0]
+            row = _AsrScoreRow(
+                key, name, ASR_FLEURS_SCORES.get(key, {}),
+                best=best, present=model_present(key),
+                size_gb=MODEL_LABELS.get(key, (key, 0))[1],
+                speed_pct=speed_pcts.get(key))
+            row.clicked.connect(self._select)
+            self._rows_layout.addWidget(row)
+
+    def _select(self, key):
+        self.selected_key = key
+        self.accept()
+
+
+class _MtScoreRow(QFrame):
+    clicked = pyqtSignal(str)
+
+    def __init__(self, key, name, scores, best=None, present=False,
+                 size_gb=0, speed_pct=None, parent=None):
+        super().__init__(parent)
+        self._key = key
+        best = best or {}
+        self.setObjectName('mtScoreRow')
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setCursor(Qt.PointingHandCursor)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(6, 6, 6, 6)
+        lay.setSpacing(4)
+        status_label = QLabel(
+            _('download_status_downloaded' if present else 'download_status_not_downloaded'))
+        status_label.setObjectName('mtStatusDownloaded' if present else 'mtStatusMissing')
+        status_label.setAlignment(Qt.AlignCenter)
+        status_label.setFixedWidth(88)
+        status_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        lay.addWidget(status_label)
+        name_label = QLabel(name)
+        name_label.setObjectName('mtModelName')
+        name_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        name_label.setMinimumWidth(220)
+        lay.addWidget(name_label, 1)
+        size_label = QLabel(f'{size_gb:.1f} GB')
+        size_label.setObjectName('mtModelSize')
+        size_label.setAlignment(Qt.AlignCenter)
+        size_label.setFixedWidth(62)
+        size_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        lay.addWidget(size_label)
+        for code, label, _metric in ASR_SCORE_LANGUAGES:
+            value = scores.get(code)
+            tip = ''
+            if value is not None:
+                tip = _('mt_score_tooltip', lang=label, value=f'{value:.2f}')
+            lay.addWidget(_make_score_label(
+                value, 'mtScore', '{:.2f}', _is_best_score(value, best.get(code)), tip))
+        lay.addWidget(_make_speed_percent_label(
+            speed_pct, 'mtSpeed', 'mt_speed_tooltip'))
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.clicked.emit(self._key)
+        super().mouseReleaseEvent(event)
+
+
+class _TranslationDownloadPopup(QDialog):
+    """翻译模型下载弹层：显示模型 × 日语/英语/韩语 FLORES chrF 分数（越高越好）；点表头按语种排序。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowFlags(Qt.Popup | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self._sort_lang = 'ja'
+        self.selected_key = None
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        card = QFrame(self)
+        card.setObjectName('mtScoreCard')
+        outer.addWidget(card)
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(14, 10, 14, 12)
+        card_layout.setSpacing(2)
+
+        header = QHBoxLayout()
+        header.setContentsMargins(6, 0, 6, 4)
+        header.setSpacing(4)
+        status_header = QLabel(_('download_status_header'))
+        status_header.setObjectName('mtStatusHeader')
+        status_header.setAlignment(Qt.AlignCenter)
+        status_header.setFixedWidth(88)
+        header.addWidget(status_header)
+        self._default_note = _ClickableLabel(_('mt_score_default_note'))
+        self._default_note.setObjectName('mtDefaultNote')
+        self._default_note.setMinimumWidth(220)
+        self._default_note.setToolTip(_('mt_score_default_note_tip'))
+        self._default_note.clicked.connect(
+            lambda: QtGui.QDesktopServices.openUrl(
+                QtCore.QUrl(EVAL_REPORT_URL + '#mt')))
+        header.addWidget(self._default_note, 1)
+        size_header = QLabel(_('score_header_size'))
+        size_header.setObjectName('mtSizeHeader')
+        size_header.setAlignment(Qt.AlignCenter)
+        size_header.setFixedWidth(62)
+        header.addWidget(size_header)
+        self._header_labels = {}
+        for code, label, metric in ASR_SCORE_LANGUAGES:
+            lbl = _ClickableLabel(_('asr_score_header_' + code))
+            lbl.setAlignment(Qt.AlignCenter)
+            lbl.setFixedWidth(62)
+            lbl.setToolTip(_('mt_score_header_tip', lang=label))
+            lbl.clicked.connect(lambda lang=code: self._set_sort(lang))
+            header.addWidget(lbl)
+            self._header_labels[code] = lbl
+        self._speed_header = _ClickableLabel(_('mt_score_speed_header'))
+        self._speed_header.setAlignment(Qt.AlignCenter)
+        self._speed_header.setFixedWidth(92)
+        self._speed_header.setToolTip(_('mt_score_speed_header_tip'))
+        self._speed_header.clicked.connect(lambda: self._set_sort('speed'))
+        header.addWidget(self._speed_header)
+        card_layout.addLayout(header)
+
+        self._rows_layout = QVBoxLayout()
+        self._rows_layout.setContentsMargins(0, 0, 0, 0)
+        self._rows_layout.setSpacing(0)
+        card_layout.addLayout(self._rows_layout)
+
+        self.setStyleSheet("""
+QFrame#mtScoreCard { background-color: #FFFFFF; border: 1px solid #D5DAE3; border-radius: 10px; }
+QLabel#mtStatusHeader { color: #4B5563; font-size: 9pt; font-weight: 600; padding: 4px 2px; }
+QLabel#mtSizeHeader { color: #4B5563; font-size: 9pt; font-weight: 600; padding: 4px 2px; }
+QLabel#mtStatusDownloaded { color: #2563EB; font-size: 9pt; font-weight: 600; }
+QLabel#mtStatusMissing { color: #9AA3AF; font-size: 9pt; }
+QLabel#mtModelName { color: #1F2937; font-size: 10pt; }
+QLabel#mtModelSize { color: #4B5563; font-size: 9pt; }
+QLabel#mtDefaultNote { color: #2563EB; font-size: 9pt; padding: 4px 2px; text-decoration: underline; }
+QLabel#mtDefaultNote:hover { color: #1D4ED8; }
+QLabel#mtScoreValue { color: #1F2937; font-size: 10pt; }
+QLabel#mtScoreBest { color: #16A34A; font-size: 10pt; font-weight: 700; }
+QLabel#mtScoreDash { color: #9AA3AF; font-size: 10pt; }
+QLabel#mtSpeedValue { color: #1F2937; font-size: 9pt; }
+QLabel#mtSpeedBest { color: #16A34A; font-size: 9pt; font-weight: 700; }
+QLabel#mtSpeedDash { color: #9AA3AF; font-size: 9pt; }
+QLabel#mtHeader { color: #4B5563; font-size: 10pt; font-weight: 600; padding: 4px 2px; border-radius: 6px; }
+QLabel#mtHeader:hover { background-color: #EEF4FF; color: #2563EB; }
+QLabel#mtHeaderActive { color: #2563EB; font-size: 10pt; font-weight: 700; padding: 4px 2px; border-radius: 6px; background-color: #E8F1FF; }
+QFrame#mtScoreRow { background-color: transparent; border-radius: 6px; }
+QFrame#mtScoreRow:hover { background-color: #F2F6FD; }
+""")
+        self._rebuild()
+
+    def _set_sort(self, lang):
+        self._sort_lang = lang
+        self._rebuild()
+        self.adjustSize()
+
+    def _rebuild(self):
+        while self._rows_layout.count():
+            item = self._rows_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        for code, lbl in self._header_labels.items():
+            active = (code == self._sort_lang)
+            base = _('asr_score_header_' + code)
+            lbl.setText(base + (' ↓' if active else ''))
+            lbl.setObjectName('mtHeaderActive' if active else 'mtHeader')
+            style = lbl.style()
+            if style is not None:
+                style.unpolish(lbl)
+                style.polish(lbl)
+        speed_active = self._sort_lang == 'speed'
+        self._speed_header.setText(
+            _('mt_score_speed_header') + (' ↓' if speed_active else ''))
+        self._speed_header.setObjectName('mtHeaderActive' if speed_active else 'mtHeader')
+        speed_style = self._speed_header.style()
+        if speed_style is not None:
+            speed_style.unpolish(self._speed_header)
+            speed_style.polish(self._speed_header)
+        keys = translation_download_sorted(self._sort_lang)
+        best = _translation_best_values(keys)
+        speed_pcts = _speed_percentages(keys, TRANSLATION_SPEED_SCORES)
+        for key in keys:
+            name = TRANSLATION_MODEL_DISPLAY_NAMES.get(key)
+            if not name:
+                name = MODEL_LABELS.get(key, (key,))[0]
+            row = _MtScoreRow(
+                key, name, TRANSLATION_CHRF_SCORES.get(key, {}),
+                best=best, present=model_present(key),
+                size_gb=MODEL_LABELS.get(key, (key, 0))[1],
+                speed_pct=speed_pcts.get(key))
+            row.clicked.connect(self._select)
+            self._rows_layout.addWidget(row)
+
+    def _select(self, key):
+        self.selected_key = key
+        self.accept()
+
+
 class MainWindow(QMainWindow):
     status = pyqtSignal(str)
 
@@ -3800,7 +4491,12 @@ class MainWindow(QMainWindow):
         file_name = str(model_file or '').strip().lower()
         if not file_name:
             return
-        desired = 'sakura' if 'sakura' in file_name else 'llamacpp'
+        if 'sakura' in file_name:
+            desired = 'sakura'
+        elif 'plamo' in file_name:
+            desired = 'plamo'
+        else:
+            desired = 'llamacpp'
         for index in range(self.local_translator_group.count()):
             if desired in self.local_translator_group.itemText(index).lower():
                 if self.local_translator_group.currentIndex() != index:
@@ -3830,7 +4526,32 @@ class MainWindow(QMainWindow):
             )
         return menu
 
+    def _exec_score_popup(self, popup, button=None):
+        popup.adjustSize()
+        if button is not None:
+            position = button.mapToGlobal(button.rect().bottomLeft())
+        else:
+            position = QtGui.QCursor.pos()
+        available = QApplication.desktop().availableGeometry(position)
+        x = min(position.x(), available.right() - popup.width())
+        y = position.y()
+        if y + popup.height() > available.bottom():
+            if button is not None and position.y() - button.height() - popup.height() >= available.top():
+                y = position.y() - button.height() - popup.height()
+            else:
+                y = max(available.top(), available.bottom() - popup.height())
+        popup.move(max(available.left(), x), max(available.top(), y))
+        popup.exec_()
+        if popup.selected_key:
+            self._choose_model_to_download(popup.selected_key)
+
     def _show_model_download_menu(self, category, button=None):
+        if category == 'asr':
+            self._exec_score_popup(_AsrDownloadPopup(self), button)
+            return
+        if category == 'translation':
+            self._exec_score_popup(_TranslationDownloadPopup(self), button)
+            return
         menu = self._build_model_download_menu(category)
         self._model_download_menu = menu
         try:
@@ -5976,7 +6697,7 @@ class MainWorker(QObject):
             else:
                 endpoint = ONLINE_TRANSLATOR_MAPPING.get(translator, 'https://api.openai.com')
                 model = gpt_model
-                if 'llamacpp' in translator:
+                if 'llamacpp' in translator or 'plamo' in translator:
                     model = sakura_file
 
             # Remove trailing /v1 or /v1/ from endpoint
@@ -6225,21 +6946,30 @@ class MainWorker(QObject):
                 if return_code is not None:
                     raise RuntimeError(f'llama-server exited with code {return_code}')
                 try:
+                    test_payload = {
+                        'model': Path(model_file).name,
+                        'messages': [{
+                            'role': 'user',
+                            'content': 'Reply with only: OK',
+                        }],
+                        'max_tokens': 8,
+                        'temperature': 0,
+                    }
+                    if 'plamo' in Path(model_file).name.lower():
+                        # PLaMo 是翻译专用模型（启动时用 --no-jinja --chat-template chatml
+                        # 绕过需要 target_lang 的 GGUF jinja 模板）；测试发送待翻译文本即可
+                        test_payload['messages'] = [{
+                            'role': 'user',
+                            'content': 'こんにちは',
+                        }]
+                        test_payload['max_tokens'] = 32
+                    test_payload.update(thinking_body(
+                        self.master.thinking_checkbox.isChecked(),
+                        f'http://127.0.0.1:{port}', model_file,
+                    ))
                     response = session.post(
                         f'http://127.0.0.1:{port}/v1/chat/completions',
-                        json={
-                            'model': Path(model_file).name,
-                            'messages': [{
-                                'role': 'user',
-                                'content': 'Reply with only: OK',
-                            }],
-                            'max_tokens': 8,
-                            'temperature': 0,
-                            **thinking_body(
-                                self.master.thinking_checkbox.isChecked(),
-                                f'http://127.0.0.1:{port}', model_file,
-                            ),
-                        },
+                        json=test_payload,
                         timeout=8,
                     )
                     if response.status_code == 200:
@@ -6545,6 +7275,18 @@ class MainWorker(QObject):
                 raise RuntimeError(f'CrispASR exited with code {return_code}')
             if not generated_srt.is_file() or generated_srt.stat().st_size == 0:
                 raise RuntimeError('CrispASR did not produce a non-empty SRT file')
+            effective_backend = asr_backend or _recommended_backend_for_model(asr_model_file)
+            if _uses_cohere_segment_fix(effective_backend, asr_model_file):
+                generated_json = output_base.with_suffix('.json')
+                rebuilt = postprocess_cohere_srt(
+                    generated_srt,
+                    generated_json if generated_json.is_file() else None,
+                )
+                if rebuilt:
+                    self.msg_queue.put(
+                        "detail",
+                        f"[INFO] Cohere sentence segmentation: {rebuilt} cues",
+                    )
             shutil.copyfile(generated_srt, intermediate_srt)
             # CrispASR 的字节级分词偶尔会在字符中间停下，留下半个 UTF-8 序列。
             # 这里就地修成合法 UTF-8，后续任何读取都不会再踩 gb18030 回退。
@@ -6875,6 +7617,8 @@ class MainWorker(QObject):
         engine = 'ForGal-json'
         if need_translate and 'sakura' in translator:
             engine = 'sakura-v1.0'
+        elif need_translate and 'plamo' in translator:
+            engine = 'plamo-v1.0'
 
         running_procs = {}
         proc_lock = threading.Lock()
@@ -6907,7 +7651,7 @@ class MainWorker(QObject):
 
         # 本地模型配置
         local_model_config = None
-        if 'sakura' in translator or 'llamacpp' in translator:
+        if 'sakura' in translator or 'llamacpp' in translator or 'plamo' in translator:
             local_model_config = {
                 'sakura_file': sakura_file,
                 'sakura_mode': sakura_mode,

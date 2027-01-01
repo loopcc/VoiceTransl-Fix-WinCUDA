@@ -1,0 +1,1261 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VoiceTransl 本地模型评测报告（2027-01-01 最终版）</title>
+<meta name="description" content="VoiceTransl ASR 与离线翻译模型最终评测：测试环境、数据集、分数指标、速度与场景选型建议。">
+<style>
+:root {
+  --bg: #f4f6fb; --card: #ffffff; --ink: #162033; --muted: #5d6b82; --line: #dfe6f1;
+  --brand: #2563eb; --brand-dark: #1d4ed8; --green: #15803d; --green-bg: #ecfdf3;
+  --amber: #b45309; --amber-bg: #fffbeb; --blue-bg: #eff6ff; --code-bg: #f1f5f9;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0; color: var(--ink); background: var(--bg);
+  font: 15px/1.75 "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--brand); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.hero {
+  background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 55%, #2563eb 100%);
+  color: #fff; padding: 46px 24px 38px;
+}
+.hero-inner { max-width: 1120px; margin: 0 auto; }
+.eyebrow { font-size: 12px; letter-spacing: .18em; text-transform: uppercase; opacity: .78; font-weight: 600; }
+.hero h1 { margin: 10px 0 8px; font-size: clamp(26px, 4vw, 38px); line-height: 1.25; font-weight: 700; letter-spacing: -.01em; }
+.hero p.sub { margin: 0; max-width: 880px; font-size: 15px; opacity: .92; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+.chip { background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.24); padding: 4px 11px; border-radius: 999px; font-size: 12.5px; }
+.topnav {
+  position: sticky; top: 0; z-index: 20; background: rgba(255,255,255,.94);
+  backdrop-filter: blur(10px); border-bottom: 1px solid var(--line);
+}
+.topnav-inner { max-width: 1120px; margin: 0 auto; display: flex; align-items: center; gap: 6px; padding: 9px 20px; overflow-x: auto; }
+.topnav a { color: #334155; font-size: 13.5px; font-weight: 600; padding: 6px 10px; border-radius: 8px; white-space: nowrap; }
+.topnav a:hover { background: var(--blue-bg); color: var(--brand); text-decoration: none; }
+.topnav .spacer { flex: 1; }
+.topnav a.repo { color: var(--brand); }
+.layout { max-width: 1120px; margin: 0 auto; padding: 26px 20px 50px; }
+.content {
+  background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+  padding: 34px clamp(20px, 4vw, 52px) 44px; box-shadow: 0 10px 30px rgba(15, 23, 42, .05);
+  overflow: hidden;
+}
+.content > blockquote:first-of-type {
+  margin: 0 0 26px; padding: 16px 20px; background: var(--blue-bg);
+  border: 1px solid #cfe0ff; border-left: 4px solid var(--brand); border-radius: 10px; color: #1e3a5f;
+}
+.content > blockquote:first-of-type p { margin: 6px 0; }
+h2 { font-size: 23px; margin: 42px 0 14px; padding-bottom: 8px; border-bottom: 2px solid var(--line); letter-spacing: -.01em; scroll-margin-top: 66px; }
+h2:first-of-type { margin-top: 8px; }
+h3 { font-size: 17px; margin: 26px 0 10px; color: #1e293b; }
+p { margin: 10px 0; }
+ul, ol { margin: 10px 0; padding-left: 24px; }
+li { margin: 4px 0; }
+strong { color: #0f172a; }
+hr { border: 0; border-top: 1px solid var(--line); margin: 30px 0 18px; }
+code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; font: 13px Consolas, "SFMono-Regular", Menlo, monospace; }
+blockquote { margin: 16px 0; padding: 12px 18px; background: #f8fafc; border-left: 4px solid #94a3b8; border-radius: 0 8px 8px 0; color: #475569; }
+.table-wrap { overflow-x: auto; margin: 14px 0 22px; border: 1px solid var(--line); border-radius: 10px; }
+table { border-collapse: collapse; width: 100%; min-width: 680px; font-size: 13.5px; background: #fff; }
+thead th { background: #f1f5fb; color: #334155; font-weight: 700; text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+tbody td { padding: 9px 12px; border-bottom: 1px solid #edf1f7; vertical-align: top; }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr:nth-child(even) { background: #fbfcfe; }
+tbody tr:hover { background: #f3f8ff; }
+td[align="right"], th[align="right"] { text-align: right; font-variant-numeric: tabular-nums; }
+td[align="center"], th[align="center"] { text-align: center; }
+/* keep numeric columns compact and stable */
+.content tbody td { white-space: normal; }
+.footer-note { max-width: 1120px; margin: 14px auto 0; padding: 0 20px 30px; color: var(--muted); font-size: 13px; }
+@media (max-width: 720px) {
+  .content { padding: 22px 14px 30px; border-radius: 12px; }
+  h2 { font-size: 20px; }
+}
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="hero-inner">
+    <div class="eyebrow">VoiceTransl · Local Model Evaluation</div>
+    <h1>本地模型评测报告</h1>
+    <p class="sub">ASR（语音识别）× 离线翻译（MT）最终详细评测：评测环境、数据集与指标、完整分数、生成/转写速度、分场景选型建议与模型精简依据。</p>
+    <div class="chips">
+      <span class="chip">2027-01-01 最终版</span>
+      <span class="chip">RTX 4080 SUPER 16 GB · i7-14700KF · 32 GB</span>
+      <span class="chip">6 个 ASR + 8 个翻译模型</span>
+      <span class="chip">LibriSpeech · FLEURS · FLORES-200 · LRC</span>
+    </div>
+  </div>
+</header>
+<nav class="topnav">
+  <div class="topnav-inner">
+    <a href="#overview">摘要</a>
+    <a href="#env">环境</a>
+    <a href="#method">方法</a>
+    <a href="#asr">ASR 评测</a>
+    <a href="#mt">翻译评测</a>
+    <a href="#scenarios">场景选型</a>
+    <a href="#repro">复现与局限</a>
+    <span class="spacer"></span>
+    <a class="repo" href="https://github.com/loopcc/VoiceTransl-Fix-WinCUDA" target="_blank" rel="noopener">GitHub 仓库 ↗</a>
+  </div>
+</nav>
+<main class="layout">
+  <article class="content">
+<blockquote>
+<p><strong>评测范围</strong>：VoiceTransl 1.32 内置的 <strong>6 个 ASR（语音识别/听写）模型</strong>与 <strong>8 个离线翻译（MT）模型</strong>，并附本轮参测后移除或未加入软件的模型对比数据。<br>
+<strong>一句话结论</strong>：多语种默认听写选 <strong>Cohere Transcribe 2.0 Q8_0</strong>，日语对白专精可配 <strong>Haas-ja-v1.5 F16</strong>，英语/轻量首选 <strong>Qwen3-ASR 1.7B Q8_0</strong>；正式多语种翻译选 <strong>PLaMo 3 Translate 8B Q6_K</strong>，动画/对白/歌词场景保留 <strong>Sakura-14B v2.0beta1 IQ4_XS</strong>。</p>
+</blockquote>
+<p><a id="overview"></a></p>
+<h2>一、结论摘要</h2>
+<h3>1.1 ASR 保留模型一览</h3>
+<table>
+<thead>
+<tr>
+<th>模型（软件列表短名）</th>
+<th style="text-align: right;">大小</th>
+<th>类型</th>
+<th style="text-align: right;">LibriSpeech WER</th>
+<th style="text-align: right;">FLEURS 英语 WER</th>
+<th style="text-align: right;">FLEURS 日语 CER</th>
+<th style="text-align: right;">FLEURS 韩语 CER</th>
+<th style="text-align: right;">歌曲 CER</th>
+<th style="text-align: right;">相对转写速度</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Cohere Transcribe 2.0 Q8_0</strong></td>
+<td style="text-align: right;">2.31 GB</td>
+<td>多语言（14 语种）</td>
+<td style="text-align: right;"><strong>1.397%</strong></td>
+<td style="text-align: right;">3.318%</td>
+<td style="text-align: right;"><strong>2.285%</strong></td>
+<td style="text-align: right;"><strong>4.005%</strong></td>
+<td style="text-align: right;">10.0%</td>
+<td style="text-align: right;">84.3%</td>
+</tr>
+<tr>
+<td><strong>Qwen3-ASR 1.7B Q8_0</strong></td>
+<td style="text-align: right;">2.51 GB</td>
+<td>多语言（30 语种+22 方言）</td>
+<td style="text-align: right;">1.629%</td>
+<td style="text-align: right;"><strong>3.181%</strong></td>
+<td style="text-align: right;">5.333%</td>
+<td style="text-align: right;">4.497%</td>
+<td style="text-align: right;">24.3%</td>
+<td style="text-align: right;">56.3%</td>
+</tr>
+<tr>
+<td><strong>faster-whisper large-v3 F16</strong></td>
+<td style="text-align: right;">3.09 GB</td>
+<td>多语言</td>
+<td style="text-align: right;">2.284%</td>
+<td style="text-align: right;">3.991%</td>
+<td style="text-align: right;">4.503%</td>
+<td style="text-align: right;">4.768%</td>
+<td style="text-align: right;"><strong>8.9%</strong></td>
+<td style="text-align: right;">22.3%</td>
+</tr>
+<tr>
+<td><strong>faster-whisper large-v3-turbo F16</strong></td>
+<td style="text-align: right;">1.62 GB</td>
+<td>多语言</td>
+<td style="text-align: right;">1.884%</td>
+<td style="text-align: right;">4.403%</td>
+<td style="text-align: right;">4.705%</td>
+<td style="text-align: right;">4.813%</td>
+<td style="text-align: right;">10.9%</td>
+<td style="text-align: right;">88.8%</td>
+</tr>
+<tr>
+<td><strong>Haas-ja-v1.5 F16</strong></td>
+<td style="text-align: right;">1.24 GB</td>
+<td>日语专精</td>
+<td style="text-align: right;">—</td>
+<td style="text-align: right;">—</td>
+<td style="text-align: right;">3.942%</td>
+<td style="text-align: right;">—</td>
+<td style="text-align: right;">13.1%</td>
+<td style="text-align: right;"><strong>100%</strong></td>
+</tr>
+<tr>
+<td><strong>Haas-ja-v1.0 F16</strong></td>
+<td style="text-align: right;">1.23 GB</td>
+<td>日语专精</td>
+<td style="text-align: right;">—</td>
+<td style="text-align: right;">—</td>
+<td style="text-align: right;">4.181%</td>
+<td style="text-align: right;">—</td>
+<td style="text-align: right;">15.6%</td>
+<td style="text-align: right;">98.4%</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>综合最强</strong>：<strong>Cohere Transcribe 2.0 Q8_0</strong> — 英语 LibriSpeech、日语 FLEURS、韩语 FLEURS 均排第一，FLEURS 英语仅比 Qwen 低 0.137 个百分点，歌曲也排第二；2.31 GB、速度 84.3%，是多数场景默认首选。</li>
+<li><strong>英语最强</strong>：<strong>Qwen3-ASR 1.7B Q8_0</strong> — FLEURS 英语 3.181% 第一，LibriSpeech 1.629% 第二，韩语 4.497% 第二；但日语 5.333% 偏弱、唱歌场景 24.3% 明显落后。</li>
+<li><strong>日语专精/对白稳健</strong>：<strong>Haas-ja-v1.5 F16</strong> — FLEURS 日语 3.942% 仅次于 Cohere，速度快（73.8x 实时）；在 2026-12-23 的 23 分 36 秒日语对白横评中对白完整性最好（见 §6.1）。</li>
+<li><strong>唱歌场景最强</strong>：<strong>faster-whisper large-v3 F16</strong> — 歌曲 CER 8.9%、行覆盖 92.9%，但速度最慢（16.5x）；要兼顾速度可用 turbo（10.9%，65.6x）或 Cohere（10.0%，62.2x）。</li>
+<li><strong>速度/显存优先</strong>：<strong>faster-whisper large-v3-turbo F16</strong> — 仅 1.62 GB，相对速度 88.8%，适合长音频批处理与显存紧张环境；对白/歌曲精度略逊于 large-v3 和 Cohere。</li>
+</ul>
+<h3>1.2 离线翻译保留模型一览（FLORES-200 devtest，日/英/韩 → 简体中文，各 1012 句）</h3>
+<table>
+<thead>
+<tr>
+<th>模型（软件列表短名）</th>
+<th style="text-align: right;">大小</th>
+<th style="text-align: right;">日语 chrF / BLEU</th>
+<th style="text-align: right;">英语 chrF / BLEU</th>
+<th style="text-align: right;">韩语 chrF / BLEU</th>
+<th style="text-align: right;">综合 chrF</th>
+<th style="text-align: right;">失败句</th>
+<th style="text-align: right;">相对生成速度</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>PLaMo 3 Translate 8B Q6_K</strong></td>
+<td style="text-align: right;">7.0 GB</td>
+<td style="text-align: right;"><strong>30.00 / 35.02</strong></td>
+<td style="text-align: right;"><strong>38.46 / 44.46</strong></td>
+<td style="text-align: right;"><strong>31.01 / 35.33</strong></td>
+<td style="text-align: right;"><strong>33.16</strong></td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">33.1%</td>
+</tr>
+<tr>
+<td><strong>TranslateGemma 12B Q4_K_M</strong></td>
+<td style="text-align: right;">7.3 GB</td>
+<td style="text-align: right;">29.35 / 34.18</td>
+<td style="text-align: right;">36.84 / 42.94</td>
+<td style="text-align: right;">30.49 / 34.85</td>
+<td style="text-align: right;">32.23</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">29.6%</td>
+</tr>
+<tr>
+<td><strong>Hy-MT3 7B Q4_K_M</strong></td>
+<td style="text-align: right;">5.1 GB</td>
+<td style="text-align: right;">28.04 / 32.72</td>
+<td style="text-align: right;">37.16 / 43.73</td>
+<td style="text-align: right;">29.06 / 33.88</td>
+<td style="text-align: right;">31.42</td>
+<td style="text-align: right;">1（英）</td>
+<td style="text-align: right;">42.7%</td>
+</tr>
+<tr>
+<td><strong>Qwen3.5 9B Q4_K_M</strong></td>
+<td style="text-align: right;">5.7 GB</td>
+<td style="text-align: right;">27.07 / 31.23</td>
+<td style="text-align: right;">35.60 / 41.42</td>
+<td style="text-align: right;">28.50 / 32.53</td>
+<td style="text-align: right;">30.39</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">42.8%</td>
+</tr>
+<tr>
+<td><strong>Sakura-14B v2.0beta1 IQ4_XS</strong></td>
+<td style="text-align: right;">8.2 GB</td>
+<td style="text-align: right;">27.55 / 31.70</td>
+<td style="text-align: right;">—</td>
+<td style="text-align: right;">—</td>
+<td style="text-align: right;">27.55</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">29.3%</td>
+</tr>
+<tr>
+<td><strong>Sakura-14B v1.5 IQ4_XS</strong></td>
+<td style="text-align: right;">8.2 GB</td>
+<td style="text-align: right;">26.65 / 30.73</td>
+<td style="text-align: right;">—</td>
+<td style="text-align: right;">—</td>
+<td style="text-align: right;">26.65</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">29.5%</td>
+</tr>
+<tr>
+<td><strong>Hy-MT3 1.8B Q8_0</strong></td>
+<td style="text-align: right;">1.9 GB</td>
+<td style="text-align: right;">26.20 / 30.33</td>
+<td style="text-align: right;">36.05 / 42.08</td>
+<td style="text-align: right;">24.97 / 28.78</td>
+<td style="text-align: right;">29.07</td>
+<td style="text-align: right;">80（英 16 / 韩 64）</td>
+<td style="text-align: right;"><strong>100%</strong></td>
+</tr>
+<tr>
+<td><strong>TranslateGemma 4B Q4_K_M</strong></td>
+<td style="text-align: right;">2.5 GB</td>
+<td style="text-align: right;">25.70 / 29.38</td>
+<td style="text-align: right;">32.88 / 38.04</td>
+<td style="text-align: right;">26.74 / 30.39</td>
+<td style="text-align: right;">28.44</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">73.2%</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>综合/日/英/韩四项全第一</strong>：<strong>PLaMo 3 Translate 8B Q6_K</strong>，三项 chrF 均领先，0 失败，7.0 GB；正式书面语、多语种、长句/专有名词场景首选。</li>
+<li><strong>英语强且省显存</strong>：<strong>Hy-MT3 7B Q4_K_M</strong>（英语 37.16，仅 5.1 GB，速度 42.7%）；<strong>TranslateGemma 12B</strong> 三项最均衡，适合作为 PLaMo 的稳定备选。</li>
+<li><strong>速度/质量折中</strong>：<strong>Qwen3.5 9B Q4_K_M</strong>（综合 30.39，速度 42.8%，5.7 GB）。</li>
+<li><strong>动画/对白/歌词</strong>：<strong>Sakura-14B v2.0beta1 IQ4_XS</strong> 在 FLORES 正式语料排后（27.55），但在 2026-12-23 的对白与歌词横评中语义最自然、最稳定；正式语料与对白语域结论不可直接混用（见 §5.3）。</li>
+<li><strong>低显存备选</strong>：<strong>TranslateGemma 4B Q4_K_M</strong>（2.5 GB，综合 28.44，0 失败）质量降一档但可用；Hy-MT3 1.8B 仅英语可用，韩语失败 64 句且质量明显差，不建议用于生产。</li>
+</ul>
+<p><a id="env"></a></p>
+<h2>二、评测环境与软件版本</h2>
+<table>
+<thead>
+<tr>
+<th>项目</th>
+<th>配置 / 版本</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>测试机</td>
+<td>单机本地推理（无云端 API）</td>
+</tr>
+<tr>
+<td>CPU</td>
+<td>Intel Core i7-14700KF，20 核 / 28 线程</td>
+</tr>
+<tr>
+<td>内存</td>
+<td>32 GB</td>
+</tr>
+<tr>
+<td>GPU</td>
+<td>NVIDIA GeForce RTX 4080 SUPER，16 GB（16376 MiB）</td>
+</tr>
+<tr>
+<td>显卡驱动</td>
+<td>NVIDIA 621.47（Windows 驱动版本 32.0.16.2147）</td>
+</tr>
+<tr>
+<td>操作系统</td>
+<td>Windows 11 专业版</td>
+</tr>
+<tr>
+<td>评测软件</td>
+<td>VoiceTransl 1.32（经 PyInstaller 打包的安装版）</td>
+</tr>
+<tr>
+<td>ASR 运行时</td>
+<td>CrispASR v0.8.60（<code>crispasr.exe</code>）；faster-whisper 为独立 <code>fw_asr</code> worker（CTranslate2，CUDA float16）</td>
+</tr>
+<tr>
+<td>翻译运行时</td>
+<td><code>translate.exe</code>（GalTransl）+ 随包 <code>llama-server.exe</code>（llama.cpp <strong>b13799</strong>，CUDA 12 构建）</td>
+</tr>
+<tr>
+<td>评测脚本环境</td>
+<td>Python 3.11.9；sacreBLEU 2.6.0；Whisper <code>EnglishTextNormalizer</code>；numpy bootstrap</td>
+</tr>
+<tr>
+<td>说明</td>
+<td>精度类分数在同一模型/数据下可复现；速度类数值只代表本机 RTX 4080 SUPER 16 GB 环境，换硬件会变化，但相对排名基本稳定</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>所有模型均为本地量化版本（GGUF Q8_0 / Q6_K / Q4_K_M / IQ4_XS / F16 或 CT2 f16），未使用联网翻译或云端 ASR。</p>
+</blockquote>
+<p><a id="method"></a></p>
+<h2>三、测试数据、流程与指标</h2>
+<h3>3.1 ASR 测试集</h3>
+<table>
+<thead>
+<tr>
+<th>数据集</th>
+<th>语言</th>
+<th style="text-align: right;">样本量</th>
+<th style="text-align: right;">音频时长</th>
+<th>内容/语域</th>
+<th>指标</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>LibriSpeech <code>test-clean</code></td>
+<td>英语</td>
+<td style="text-align: right;">2620 句</td>
+<td style="text-align: right;">5.40 h</td>
+<td>单人朗读有声书，干净语音</td>
+<td>词级 WER</td>
+</tr>
+<tr>
+<td>FLEURS <code>en_us</code> test</td>
+<td>英语</td>
+<td style="text-align: right;">647 句</td>
+<td style="text-align: right;">1.77 h</td>
+<td>多说话人、多领域朗读</td>
+<td>词级 WER</td>
+</tr>
+<tr>
+<td>FLEURS <code>ja_jp</code> test</td>
+<td>日语</td>
+<td style="text-align: right;">650 句</td>
+<td style="text-align: right;">2.36 h</td>
+<td>日语朗读，偏 Wikipedia 正式体，含拉丁专名/数字</td>
+<td>字符级 CER</td>
+</tr>
+<tr>
+<td>FLEURS <code>ko_kr</code> test</td>
+<td>韩语</td>
+<td style="text-align: right;">382 句</td>
+<td style="text-align: right;">1.33 h</td>
+<td>韩语朗读，多领域</td>
+<td>字符级 CER + 词级 WER</td>
+</tr>
+<tr>
+<td>歌曲 LRC 基准</td>
+<td>日语</td>
+<td style="text-align: right;">70 句</td>
+<td style="text-align: right;">246.9 s</td>
+<td>歌曲「アイロニ」（majiko），人工 LRC 对照，演唱/带伴奏</td>
+<td>字符级 CER、行覆盖率、完全命中句数</td>
+</tr>
+</tbody>
+</table>
+<h3>3.2 ASR 推理与计分方式</h3>
+<ul>
+<li><strong>CrispASR 系模型</strong>（Cohere 2.0、Qwen3-ASR、Haas-ja v1.0/v1.5）：使用 <code>crispasr.exe --server</code> 加载一次，逐条请求 <code>/v1/audio/transcriptions</code>；固定 <code>language=en/ja/ko</code>，模型默认解码（temperature 0），<strong>不叠加 VAD、强制对齐或额外分句</strong>，测的是模型本体识别能力。</li>
+<li><strong>faster-whisper 系</strong>（large-v3 / large-v3-turbo）：与 <code>fw_asr.py</code> 相同的 CTranslate2 参数：<code>beam_size=5</code>、<code>vad_filter=False</code>、<code>condition_on_previous_text=False</code>、<code>no_speech_threshold=0.6</code>、<code>compression_ratio_threshold=2.4</code>，CUDA <code>float16</code>，一次加载逐条转写。</li>
+<li><strong>歌曲场景</strong>：对歌曲片段使用安装版 <code>param.txt</code> 的原样参数（VAD + 强制对齐 + 分句）跑完整歌曲，再与 70 句 LRC 原文对齐计算 CER。</li>
+<li><strong>归一化</strong>：英语用 OpenAI Whisper <code>EnglishTextNormalizer</code> 后算词级 WER；日语/韩语用 NFKC、小写化、去除空白与标点后的字符级 CER；韩语另附按空格分词的词级 WER。</li>
+<li><strong>统计</strong>：每项均 <code>failures=0</code>（歌曲及正常测试全部有效）；关键指标用 1000 次按句 bootstrap 给出 95% 置信区间，并记录 SER（句错误率）与句完全正确率。</li>
+</ul>
+<h3>3.3 翻译测试集与指标</h3>
+<ul>
+<li><strong>数据集</strong>：<strong>FLORES-200 <code>devtest</code></strong>，源语 <code>jpn_Jpan</code> / <code>eng_Latn</code> / <code>kor_Hang</code>，目标 <code>zho_Hans</code>（简体中文）；每个语种 <strong>1012 句</strong>，多领域（新闻、百科、说明文等）官方人工译文。</li>
+<li><strong>文本长度</strong>：源句平均字符数日语 56.3、英语 130.4、韩语 65.2，参考中文 42.7；最长日语源句 139 字符，属于正式书面长句。</li>
+<li><strong>主指标 chrF</strong>：sacreBLEU 2.6.0 <code>corpus_chrf</code>，字符 n-gram 1–6、beta=2，范围 0–100，<strong>越高越好</strong>。</li>
+<li><strong>辅指标 BLEU</strong>：sacreBLEU <code>corpus_bleu(tokenize='zh')</code>（中文按字切分）。</li>
+<li><strong>失败句</strong>：空输出或 <code>(Failed)原文</code> 记为失败，仍计入 chrF 分母；另记录译文/参考长度比。</li>
+<li><strong>推理配置（与软件一致）</strong>：</li>
+<li>Sakura v1.5：<code>sakura-v1.0</code> 引擎，带 system prompt；Sakura v2.0beta1：官方 v2 消息格式（无 system，前文按 user=原文 / assistant=译文成对）；本次统一 <code>contextNum=0</code>（逐句独立）。</li>
+<li>PLaMo 3 Translate：<code>plamo-v1.0</code> 引擎，PFML3 模板，<code>/v1/completions</code>，<code>temperature=0</code>，<code>stop=[&lt;|plamo:tag|&gt;, &lt;|plamo:bos|&gt;]</code>；本次用同一 prompt 与参数 24 路并发。</li>
+<li>Hy-MT3 / TranslateGemma：<code>ForGal-json</code> + 程序内置简化 JSONL 提示词，<code>-c 32768</code>，TranslateGemma 额外 <code>--no-jinja --chat-template gemma</code>。</li>
+<li>Qwen3.5 9B：<code>ForGal-json</code> + 默认 GalTransl 提示词。</li>
+<li>统一：清空项目字典，<code>numPerRequestTranslate=16</code>，温度 0；Sakura 4 worker，其余 8 worker。</li>
+</ul>
+<h3>3.4 速度基准</h3>
+<ul>
+<li><strong>翻译生成速度</strong>：逐模型启动 <code>llama-server</code>，参数 <code>-ngl 100 -np 1 -c 8192</code>（PLaMo / TranslateGemma 另加程序要求的 <code>--no-jinja --chat-template</code>）；同一段日语提示走 <code>/completion</code>，<code>n_predict=96</code>、<code>ignore_eos=true</code>、<code>temperature=0</code>、<code>top_k=1</code>、<code>seed=1</code>；预热 1 次、正式测 3 次，取 <code>timings.predicted_per_second</code> 中位数（tok/s）。<strong>单流解码速度</strong>，不是并发吞吐。</li>
+<li><strong>ASR 转写速度</strong>：取自 FLEURS 日语测试运行时的实时倍率（x 实时 = 音频时长 / 转写耗时），同轮同机测得。</li>
+<li><strong>软件列表中的「相对速度」</strong>：以同类最快速率为 100%，其余为 <code>实测速度 ÷ 最快速率 × 100%</code>，保留 1 位小数。绝对 tok/s 与 x 实时只在本报告记录，避免把本机硬件性能误当成模型通用参数。</li>
+</ul>
+<p><a id="asr"></a></p>
+<h2>四、ASR 详细结果</h2>
+<h3>4.1 英语</h3>
+<p><strong>LibriSpeech <code>test-clean</code>（2620 句，5.40 h）</strong></p>
+<table>
+<thead>
+<tr>
+<th>模型</th>
+<th style="text-align: right;">WER%</th>
+<th>95% CI</th>
+<th style="text-align: right;">SER%</th>
+<th style="text-align: right;">句完全正确率</th>
+<th style="text-align: right;">速度参考</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Cohere Transcribe 2.0 Q8_0</strong></td>
+<td style="text-align: right;"><strong>1.397</strong></td>
+<td>1.260–1.533</td>
+<td style="text-align: right;">17.63</td>
+<td style="text-align: right;">82.37</td>
+<td style="text-align: right;">17–26x</td>
+</tr>
+<tr>
+<td>Qwen3-ASR 1.7B Q8_0</td>
+<td style="text-align: right;">1.629</td>
+<td>1.474–1.778</td>
+<td style="text-align: right;">20.11</td>
+<td style="text-align: right;">79.89</td>
+<td style="text-align: right;">33x</td>
+</tr>
+<tr>
+<td>faster-whisper large-v3-turbo</td>
+<td style="text-align: right;">1.884</td>
+<td>1.715–2.045</td>
+<td style="text-align: right;">22.90</td>
+<td style="text-align: right;">77.10</td>
+<td style="text-align: right;">54x</td>
+</tr>
+<tr>
+<td>faster-whisper large-v3</td>
+<td style="text-align: right;">2.284</td>
+<td>2.116–2.460</td>
+<td style="text-align: right;">25.53</td>
+<td style="text-align: right;">74.47</td>
+<td style="text-align: right;">15x</td>
+</tr>
+</tbody>
+</table>
+<p><strong>FLEURS <code>en_us</code> test（647 句，1.77 h）</strong></p>
+<table>
+<thead>
+<tr>
+<th>模型</th>
+<th style="text-align: right;">WER%</th>
+<th>95% CI</th>
+<th style="text-align: right;">SER%</th>
+<th style="text-align: right;">句完全正确率</th>
+<th style="text-align: right;">速度参考</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Qwen3-ASR 1.7B Q8_0</strong></td>
+<td style="text-align: right;"><strong>3.181</strong></td>
+<td>2.821–3.588</td>
+<td style="text-align: right;">38.79</td>
+<td style="text-align: right;">61.21</td>
+<td style="text-align: right;">39x</td>
+</tr>
+<tr>
+<td>Cohere Transcribe 2.0 Q8_0</td>
+<td style="text-align: right;">3.318</td>
+<td>2.924–3.727</td>
+<td style="text-align: right;">39.41</td>
+<td style="text-align: right;">60.59</td>
+<td style="text-align: right;">26x</td>
+</tr>
+<tr>
+<td>faster-whisper large-v3</td>
+<td style="text-align: right;">3.991</td>
+<td>3.596–4.409</td>
+<td style="text-align: right;">47.45</td>
+<td style="text-align: right;">52.55</td>
+<td style="text-align: right;">19x</td>
+</tr>
+<tr>
+<td>faster-whisper large-v3-turbo</td>
+<td style="text-align: right;">4.403</td>
+<td>3.987–4.852</td>
+<td style="text-align: right;">50.08</td>
+<td style="text-align: right;">49.92</td>
+<td style="text-align: right;">63x</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Cohere 2.0 与 Qwen Q8 在英语上差距极小：LibriSpeech 上 Cohere 领先 0.23 个百分点，FLEURS 上 Qwen 反超 0.14 个百分点；两者都显著优于 Whisper 系。</li>
+<li>faster-whisper turbo 在干净朗读 LibriSpeech 上优于 large-v3（1.884% vs 2.284%），但在更口语/多口音的 FLEURS 上反而略差（4.403% vs 3.991%），符合其蒸馏加速、泛化略降的定位。</li>
+</ul>
+<h3>4.2 日语</h3>
+<p><strong>FLEURS <code>ja_jp</code> test（650 句，2.36 h）</strong></p>
+<table>
+<thead>
+<tr>
+<th>模型</th>
+<th style="text-align: right;">CER%</th>
+<th>95% CI</th>
+<th style="text-align: right;">SER%</th>
+<th style="text-align: right;">句完全正确率</th>
+<th style="text-align: right;">速度参考</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Cohere Transcribe 2.0 Q8_0</strong></td>
+<td style="text-align: right;"><strong>2.285</strong></td>
+<td>1.940–2.640</td>
+<td style="text-align: right;">39.54</td>
+<td style="text-align: right;">60.46</td>
+<td style="text-align: right;">62x</td>
+</tr>
+<tr>
+<td><strong>Haas-ja-v1.5 F16</strong></td>
+<td style="text-align: right;">3.942</td>
+<td>3.525–4.352</td>
+<td style="text-align: right;">61.38</td>
+<td style="text-align: right;">38.62</td>
+<td style="text-align: right;">74x</td>
+</tr>
+<tr>
+<td>Haas-ja-v1.0 F16</td>
+<td style="text-align: right;">4.181</td>
+<td>3.760–4.569</td>
+<td style="text-align: right;">64.62</td>
+<td style="text-align: right;">35.38</td>
+<td style="text-align: right;">73x</td>
+</tr>
+<tr>
+<td>faster-whisper large-v3</td>
+<td style="text-align: right;">4.503</td>
+<td>4.076–4.910</td>
+<td style="text-align: right;">63.85</td>
+<td style="text-align: right;">36.15</td>
+<td style="text-align: right;">16x</td>
+</tr>
+<tr>
+<td>faster-whisper large-v3-turbo</td>
+<td style="text-align: right;">4.705</td>
+<td>4.315–5.130</td>
+<td style="text-align: right;">67.08</td>
+<td style="text-align: right;">32.92</td>
+<td style="text-align: right;">66x</td>
+</tr>
+<tr>
+<td>Qwen3-ASR 1.7B Q8_0</td>
+<td style="text-align: right;">5.333</td>
+<td>4.859–5.813</td>
+<td style="text-align: right;">69.85</td>
+<td style="text-align: right;">30.15</td>
+<td style="text-align: right;">42x</td>
+</tr>
+</tbody>
+</table>
+<p><strong>歌曲 LRC（「アイロニ」，70 句，246.9 s）</strong></p>
+<table>
+<thead>
+<tr>
+<th>模型</th>
+<th style="text-align: right;">CER%</th>
+<th style="text-align: right;">行覆盖率%</th>
+<th style="text-align: right;">完全命中 / 70</th>
+<th style="text-align: right;">输出句数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>faster-whisper large-v3</strong></td>
+<td style="text-align: right;"><strong>8.9</strong></td>
+<td style="text-align: right;"><strong>92.9</strong></td>
+<td style="text-align: right;"><strong>44/70</strong></td>
+<td style="text-align: right;">54</td>
+</tr>
+<tr>
+<td>Cohere Transcribe 2.0 Q8_0</td>
+<td style="text-align: right;">10.0</td>
+<td style="text-align: right;">92.2</td>
+<td style="text-align: right;">43/70</td>
+<td style="text-align: right;">34</td>
+</tr>
+<tr>
+<td>faster-whisper large-v3-turbo</td>
+<td style="text-align: right;">10.9</td>
+<td style="text-align: right;">91.3</td>
+<td style="text-align: right;">40/70</td>
+<td style="text-align: right;">57</td>
+</tr>
+<tr>
+<td>Haas-ja-v1.5 F16</td>
+<td style="text-align: right;">13.1</td>
+<td style="text-align: right;">89.8</td>
+<td style="text-align: right;">37/70</td>
+<td style="text-align: right;">48</td>
+</tr>
+<tr>
+<td>Haas-ja-v1.0 F16</td>
+<td style="text-align: right;">15.6</td>
+<td style="text-align: right;">88.1</td>
+<td style="text-align: right;">34/70</td>
+<td style="text-align: right;">40</td>
+</tr>
+<tr>
+<td>Qwen3-ASR 1.7B Q8_0</td>
+<td style="text-align: right;">24.3</td>
+<td style="text-align: right;">81.2</td>
+<td style="text-align: right;">23/70</td>
+<td style="text-align: right;">28</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>FLEURS 日语偏正式朗读（Wikipedia 风格、拉丁专名与数字较多），Cohere 2.0 领先明显，剩余错误主要是把拉丁原词音译成片假名，被参考文本扣分；正文日语几乎不出错。</li>
+<li>歌曲/演唱场景排序与朗读不同：Whisper 系更稳（large-v3 8.9% 第一），Cohere 10.0% 紧随其后且比 large-v3 快约 4 倍；Haas 系列对唱歌略弱；Qwen 唱歌最弱。</li>
+</ul>
+<h3>4.3 韩语</h3>
+<p><strong>FLEURS <code>ko_kr</code> test（382 句，1.33 h）</strong></p>
+<table>
+<thead>
+<tr>
+<th>模型</th>
+<th style="text-align: right;">CER%</th>
+<th>95% CI</th>
+<th style="text-align: right;">句完全正确率</th>
+<th style="text-align: right;">词级 WER%</th>
+<th style="text-align: right;">速度参考</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Cohere Transcribe 2.0 Q8_0</strong></td>
+<td style="text-align: right;"><strong>4.005</strong></td>
+<td>3.103–4.995</td>
+<td style="text-align: right;">65.97</td>
+<td style="text-align: right;"><strong>8.326</strong></td>
+<td style="text-align: right;">66x</td>
+</tr>
+<tr>
+<td>Qwen3-ASR 1.7B Q8_0</td>
+<td style="text-align: right;">4.497</td>
+<td>3.569–5.501</td>
+<td style="text-align: right;">58.64</td>
+<td style="text-align: right;">10.403</td>
+<td style="text-align: right;">36x</td>
+</tr>
+<tr>
+<td>faster-whisper large-v3</td>
+<td style="text-align: right;">4.768</td>
+<td>3.807–5.801</td>
+<td style="text-align: right;">58.90</td>
+<td style="text-align: right;">13.279</td>
+<td style="text-align: right;">28x</td>
+</tr>
+<tr>
+<td>faster-whisper large-v3-turbo</td>
+<td style="text-align: right;">4.813</td>
+<td>3.845–5.840</td>
+<td style="text-align: right;">56.02</td>
+<td style="text-align: right;">13.172</td>
+<td style="text-align: right;">75x</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Cohere 2.0 韩语第一（CER 4.01%、词级 WER 8.33%、句完全正确率 66.0%），对第二名 Qwen 有 0.49 个百分点 CER 优势。</li>
+<li>Whisper large-v3 与 turbo 在韩语上几乎同档（4.77 vs 4.81），turbo 的加速没有带来 CER 提升，但速度快约 2.7 倍；韩语首选仍是 Cohere 2.0。</li>
+</ul>
+<h3>4.4 Cohere Transcribe 2.0 F16 对照（未加入软件）</h3>
+<p>按同一流程补测 <code>cohere-transcribe-2-f16.gguf</code>（4.30 GB，对比 Q8_0 的 2.31 GB）：</p>
+<table>
+<thead>
+<tr>
+<th>指标</th>
+<th style="text-align: right;">Q8_0</th>
+<th style="text-align: right;">F16</th>
+<th style="text-align: right;">差值（F16−Q8）</th>
+<th>95% CI</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>FLEURS 日语 CER%</td>
+<td style="text-align: right;">2.285</td>
+<td style="text-align: right;">2.306</td>
+<td style="text-align: right;">+0.021pp</td>
+<td>−0.018 ~ +0.071</td>
+</tr>
+<tr>
+<td>FLEURS 英语 WER%</td>
+<td style="text-align: right;">3.318</td>
+<td style="text-align: right;">3.304</td>
+<td style="text-align: right;">−0.014pp</td>
+<td>−0.083 ~ +0.041</td>
+</tr>
+<tr>
+<td>FLEURS 韩语 CER%</td>
+<td style="text-align: right;">4.005</td>
+<td style="text-align: right;">3.999</td>
+<td style="text-align: right;">−0.006pp</td>
+<td>−0.017 ~ 0.000</td>
+</tr>
+<tr>
+<td>歌曲 LRC CER%</td>
+<td style="text-align: right;">10.0</td>
+<td style="text-align: right;">10.0</td>
+<td style="text-align: right;">0（输出完全一致：43/70、34 句）</td>
+<td>—</td>
+</tr>
+</tbody>
+</table>
+<p>差异全部在噪声内（配对 bootstrap 95% CI 均跨 0），F16 体积约 1.9 倍、速度约 47–59x（慢于 Q8 的 60–66x）。<strong>结论：不加入软件，继续保留 Q8_0。</strong></p>
+<h3>4.5 本轮测试后移除 / 未加入的 ASR 模型</h3>
+<table>
+<thead>
+<tr>
+<th>模型</th>
+<th style="text-align: right;">FLEURS 日语 CER</th>
+<th style="text-align: right;">歌曲 CER</th>
+<th>处理与原因</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Cohere Transcribe 03-2026 旧基座 Q8</td>
+<td style="text-align: right;">3.942%</td>
+<td style="text-align: right;">—</td>
+<td>旧基座对照，证实日语微调 v0.1（4.175%）是旧基座水平；旧代际已全部移除，只保留 2.0 Q8_0</td>
+</tr>
+<tr>
+<td>Cohere ASR 日语微调 v0.1 Q8_0</td>
+<td style="text-align: right;">4.175%</td>
+<td style="text-align: right;">26.9%</td>
+<td>旧基座社区微调，同音汉字错误多，明显落后 2.0 Q8_0，按要求移除</td>
+</tr>
+<tr>
+<td>Qwen3-ASR 1.7B 日语动画微调 Q8_0</td>
+<td style="text-align: right;">6.604%</td>
+<td style="text-align: right;">24.1%</td>
+<td>精度不如常规版 Q8，按要求只保留常规版 Q8_0</td>
+</tr>
+<tr>
+<td>Qwen3-ASR 1.7B 通用 Q4_K</td>
+<td style="text-align: right;">7.192%</td>
+<td style="text-align: right;">31.4%</td>
+<td>同模型 Q4 精度明显低于 Q8，按要求移除</td>
+</tr>
+<tr>
+<td>ReazonSpeech NeMo v2 F16</td>
+<td style="text-align: right;">6.947%</td>
+<td style="text-align: right;">24.3%</td>
+<td>日语精度与速度均不占优，按要求移除</td>
+</tr>
+<tr>
+<td>kotoba-whisper-v2.2</td>
+<td style="text-align: right;">7.143%</td>
+<td style="text-align: right;">41.3%</td>
+<td>Vokra GGUF 与官方 safetensors 逐张量一致（max|diff|=0），确认权重无问题；精度落后，按要求移除</td>
+</tr>
+</tbody>
+</table>
+<p><a id="mt"></a></p>
+<h2>五、离线翻译详细结果</h2>
+<h3>5.1 按语种完整成绩（chrF / BLEU，1012 句）</h3>
+<table>
+<thead>
+<tr>
+<th>模型</th>
+<th style="text-align: right;">日语→中文</th>
+<th style="text-align: right;">英语→中文</th>
+<th style="text-align: right;">韩语→中文</th>
+<th style="text-align: right;">综合 chrF</th>
+<th style="text-align: right;">失败句</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>PLaMo 3 Translate 8B Q6_K</strong></td>
+<td style="text-align: right;"><strong>30.00 / 35.02</strong></td>
+<td style="text-align: right;"><strong>38.46 / 44.46</strong></td>
+<td style="text-align: right;"><strong>31.01 / 35.33</strong></td>
+<td style="text-align: right;"><strong>33.16</strong></td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>TranslateGemma 12B Q4_K_M</td>
+<td style="text-align: right;">29.35 / 34.18</td>
+<td style="text-align: right;">36.84 / 42.94</td>
+<td style="text-align: right;">30.49 / 34.85</td>
+<td style="text-align: right;">32.23</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Hy-MT3 7B Q4_K_M</td>
+<td style="text-align: right;">28.04 / 32.72</td>
+<td style="text-align: right;">37.16 / 43.73</td>
+<td style="text-align: right;">29.06 / 33.88</td>
+<td style="text-align: right;">31.42</td>
+<td style="text-align: right;">1（英）</td>
+</tr>
+<tr>
+<td>Qwen3.5 9B Q4_K_M</td>
+<td style="text-align: right;">27.07 / 31.23</td>
+<td style="text-align: right;">35.60 / 41.42</td>
+<td style="text-align: right;">28.50 / 32.53</td>
+<td style="text-align: right;">30.39</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Hy-MT3 1.8B Q8_0</td>
+<td style="text-align: right;">26.20 / 30.33</td>
+<td style="text-align: right;">36.05 / 42.08</td>
+<td style="text-align: right;">24.97 / 28.78</td>
+<td style="text-align: right;">29.07</td>
+<td style="text-align: right;">80（英 16 / 韩 64）</td>
+</tr>
+<tr>
+<td>TranslateGemma 4B Q4_K_M</td>
+<td style="text-align: right;">25.70 / 29.38</td>
+<td style="text-align: right;">32.88 / 38.04</td>
+<td style="text-align: right;">26.74 / 30.39</td>
+<td style="text-align: right;">28.44</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Sakura-14B v2.0beta1 Q6_K（已移除）</td>
+<td style="text-align: right;">27.66 / 31.66</td>
+<td style="text-align: right;">—</td>
+<td style="text-align: right;">—</td>
+<td style="text-align: right;">27.66</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Sakura-14B v1.5 IQ4_XS</td>
+<td style="text-align: right;">26.65 / 30.73</td>
+<td style="text-align: right;">—</td>
+<td style="text-align: right;">—</td>
+<td style="text-align: right;">26.65</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Sakura-14B v1.5 Q6_K（已移除）</td>
+<td style="text-align: right;">26.39 / 30.23</td>
+<td style="text-align: right;">—</td>
+<td style="text-align: right;">—</td>
+<td style="text-align: right;">26.39</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Sakura-14B v2.0beta1 IQ4_XS</td>
+<td style="text-align: right;">27.55 / 31.70</td>
+<td style="text-align: right;">—</td>
+<td style="text-align: right;">—</td>
+<td style="text-align: right;">27.55</td>
+<td style="text-align: right;">0</td>
+</tr>
+</tbody>
+</table>
+<p><strong>分语种排名（chrF）</strong></p>
+<ul>
+<li><strong>日语</strong>：PLaMo 30.00 &gt; TranslateGemma 12B 29.35 &gt; Hy-MT3 7B 28.04 &gt; Sakura v2 Q6_K 27.66 &gt; Sakura v2 IQ4_XS 27.55 &gt; Qwen3.5 27.07 &gt; Sakura v1.5 IQ4_XS 26.65 &gt; Sakura v1.5 Q6_K 26.39 &gt; Hy-MT3 1.8B 26.20 &gt; TranslateGemma 4B 25.70</li>
+<li><strong>英语</strong>：PLaMo 38.46 &gt; Hy-MT3 7B 37.16 &gt; TranslateGemma 12B 36.84 &gt; Hy-MT3 1.8B 36.05 &gt; Qwen3.5 35.60 &gt; TranslateGemma 4B 32.88</li>
+<li><strong>韩语</strong>：PLaMo 31.01 &gt; TranslateGemma 12B 30.49 &gt; Hy-MT3 7B 29.06 &gt; Qwen3.5 28.50 &gt; TranslateGemma 4B 26.74 &gt; Hy-MT3 1.8B 24.97</li>
+</ul>
+<h3>5.2 要点分析</h3>
+<ol>
+<li><strong>PLaMo 3 三项全胜且零失败</strong>：翻译专用 PFML3 模型，长句、专名、数字处理稳定，日/英/韩全部第一；7.0 GB、速度 33.1% 属中档，综合性价比最好。</li>
+<li><strong>Hy-MT3 7B 英语很强且体积小</strong>：英语 37.16 仅次 PLaMo，5.1 GB，速度 42.7%；日语/韩语略低，适合英语为主或显存有限场景。</li>
+<li><strong>TranslateGemma 12B 最均衡</strong>：三项均第二或第三，比 4B 全面高 2.4–4.0 chrF；7.3 GB，是 PLaMo 的稳妥备选。</li>
+<li><strong>Sakura v2 优于 v1.5，量化 IQ4_XS 基本无损</strong>：v2 IQ4_XS 27.55 与 v2 Q6_K 27.66 仅差 0.11（句级配对 bootstrap 95% CI [-0.39, +0.26] 跨 0），体积从 12.1 GB 降到 8.2 GB；v1.5 IQ4_XS 26.65 也略高于 v1.5 Q6_K 26.39。软件最终只保留 v1.5/v2 两个 IQ4_XS。</li>
+<li><strong>Hy-MT3 1.8B 只适合英语应急</strong>：英语 36.05 接近 7B，但韩语 24.97 且韩语 64 句、英语 16 句直接失败，输出稳定性不足，不建议用于生产或长字幕。</li>
+<li><strong>文档长度比</strong>：各模型长度比 0.94–0.997，无严重扩写/截断；Sakura v1.5 偏短（0.952–0.958），PLaMo 0.963–0.978。</li>
+</ol>
+<h3>5.3 为什么与 2026-12-23 的对白/歌词横评排序不同？</h3>
+<p>此前本地横评（<code>MODEL_EVAL.md</code>）在 23 分 36 秒日语对白与 70 句歌词上测得 <strong>Sakura 最好</strong>；本次 FLORES 正式语料上 Sakura 落后约 2.5–6.8 chrF。原因有三类：</p>
+<ol>
+<li><strong>语域和句长不同</strong>：歌词/对白是短句口语（歌词源句平均 10.4 日文字、参考 8.6 中文字）；FLORES 是新闻/维基式书面长句（日语源句平均 56.3 字，37% 超过 60 字，专名、数字、修饰从句密集）。Sakura 是动画/Galgame 语料微调，离开对白域优势收窄属正常。</li>
+<li><strong>标点计分口径不同</strong>：Sakura v2 常输出半角 <code>, . ! ?</code> 与片假名中点「・」（测试中 1392 个半角标点，参考仅 23 个），sacreBLEU 把标点当普通字符计分；去掉标点重算后，Sakura v2 日语 27.66 → <strong>29.78</strong>，PLaMo 30.00 → 29.48，两者基本打平（v2 IQ4_XS 为 29.58）。v1.5 输出基本全角，受影响很小（26.39 → 26.50）。</li>
+<li><strong>历史评测口径不同</strong>：旧歌词 <code>bench_lyrics.py</code> 是「70 句译文/参考分别拼接成整段、NFKC 去标点空白、字符 1–3 gram」的自定义 chrF；本次使用标准 sacreBLEU chrF6 逐句匹配并保留标点，两者绝对值不可直接比较（同一批旧歌词译文改用新口径后分数整体下降，但 Sakura 仍居前二）。旧评测还开启 <code>contextNum=8</code> 上下文，本次 FLORES 统一 <code>contextNum=0</code>。</li>
+</ol>
+<p><strong>结论</strong>：正式书面/多语种场景选 <strong>PLaMo 3 Translate 8B Q6_K</strong> 更稳妥；动画对白、视觉小说、歌词等口语场景保留 <strong>Sakura-14B v2.0beta1 IQ4_XS</strong>，并建议用自己的片源做最终 A/B。</p>
+<h3>5.4 生成速度实测（单流，tok/s）</h3>
+<table>
+<thead>
+<tr>
+<th>模型</th>
+<th style="text-align: right;">绝对速度（tok/s）</th>
+<th style="text-align: right;">相对速度（最快=100%）</th>
+<th>备注</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Hy-MT3 1.8B Q8_0</td>
+<td style="text-align: right;"><strong>239.3</strong></td>
+<td style="text-align: right;"><strong>100.0%</strong></td>
+<td>最快，但质量与稳定性不足</td>
+</tr>
+<tr>
+<td>TranslateGemma 4B Q4_K_M</td>
+<td style="text-align: right;">175.1</td>
+<td style="text-align: right;">73.2%</td>
+<td>低显存备选</td>
+</tr>
+<tr>
+<td>Qwen3.5 9B Q4_K_M</td>
+<td style="text-align: right;">102.5</td>
+<td style="text-align: right;">42.8%</td>
+<td>速度/质量折中</td>
+</tr>
+<tr>
+<td>Hy-MT3 7B Q4_K_M</td>
+<td style="text-align: right;">102.3</td>
+<td style="text-align: right;">42.7%</td>
+<td>英语强</td>
+</tr>
+<tr>
+<td>PLaMo 3 Translate 8B Q6_K</td>
+<td style="text-align: right;">79.2</td>
+<td style="text-align: right;">33.1%</td>
+<td>质量第一，中速</td>
+</tr>
+<tr>
+<td>TranslateGemma 12B Q4_K_M</td>
+<td style="text-align: right;">70.8</td>
+<td style="text-align: right;">29.6%</td>
+<td>均衡稳定</td>
+</tr>
+<tr>
+<td>Sakura-14B v1.5 IQ4_XS</td>
+<td style="text-align: right;">70.5</td>
+<td style="text-align: right;">29.5%</td>
+<td>对白域专精</td>
+</tr>
+<tr>
+<td>Sakura-14B v2.0beta1 IQ4_XS</td>
+<td style="text-align: right;">70.1</td>
+<td style="text-align: right;">29.3%</td>
+<td>对白域专精，v2 更新</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>tok/s 受各模型 tokenizer 影响（每 token 对应汉字数不同），只适合在同类模型间做相对速度参考；绝对速率仅适用于本机 RTX 4080 SUPER 16 GB 环境（<code>llama-server -np 1 -c 8192</code>），换显卡后数值会变化，但相对排名基本稳定。软件下载列表因此只显示「相对速度」百分比，不显示绝对 tok/s。</p>
+</blockquote>
+<p><a id="scenarios"></a></p>
+<h2>六、按场景选型建议</h2>
+<h3>6.1 ASR 选型</h3>
+<table>
+<thead>
+<tr>
+<th>使用场景</th>
+<th>首选模型</th>
+<th>备选</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>默认 / 日英韩混合使用</td>
+<td><strong>Cohere Transcribe 2.0 Q8_0</strong></td>
+<td>Qwen3-ASR 1.7B Q8_0</td>
+<td>综合最强：LibriSpeech 1.40%、日语 2.29%、韩语 4.01%，歌曲 10.0%；2.31 GB，速度 84.3%</td>
+</tr>
+<tr>
+<td>英语为主 / 要快 / 显存略紧</td>
+<td><strong>Qwen3-ASR 1.7B Q8_0</strong></td>
+<td>Cohere Transcribe 2.0 Q8_0</td>
+<td>FLEURS 英语 3.18% 第一、LibriSpeech 1.63% 第二；2.51 GB，速度 56.3%</td>
+</tr>
+<tr>
+<td>日语正式语音 / 朗读</td>
+<td><strong>Cohere Transcribe 2.0 Q8_0</strong></td>
+<td>Haas-ja-v1.5 F16</td>
+<td>Cohere 日语 CER 2.29% 断层领先；Haas v1.5 3.94% 是日语专精最佳</td>
+</tr>
+<tr>
+<td>日语动画 / 对白 / 气声短句多</td>
+<td><strong>Haas-ja-v1.5 F16</strong>（建议用自己片源与 Cohere A/B）</td>
+<td>Cohere Transcribe 2.0 Q8_0</td>
+<td>2026-12-23 对白横评 Haas 完整性最好（保留「うん」等短应答）；仅 1.24 GB，速度 100%</td>
+</tr>
+<tr>
+<td>歌曲 / 演唱 / 带伴奏</td>
+<td><strong>faster-whisper large-v3 F16</strong></td>
+<td>Cohere 2.0 / faster-whisper turbo</td>
+<td>歌曲 CER 8.9% 第一、行覆盖 92.9%；但速度仅 22.3%，要快选 turbo（10.9%，88.8%）或 Cohere（10.0%，84.3%）</td>
+</tr>
+<tr>
+<td>长音频批量 / 实时性优先 / 低显存</td>
+<td><strong>faster-whisper large-v3-turbo F16</strong></td>
+<td>Cohere Transcribe 2.0 Q8_0</td>
+<td>仅 1.62 GB，相对速度 88.8%；已做无 VAD 吞句、幻听清理与复读压缩，适合长时间批量转写</td>
+</tr>
+<tr>
+<td>韩语为主</td>
+<td><strong>Cohere Transcribe 2.0 Q8_0</strong></td>
+<td>Qwen3-ASR 1.7B Q8_0</td>
+<td>Cohere 韩语 CER 4.01%、词级 WER 8.33%，均为第一</td>
+</tr>
+<tr>
+<td>仅需日语且显存非常紧张</td>
+<td><strong>Haas-ja-v1.0 F16</strong></td>
+<td>Haas-ja-v1.5 F16</td>
+<td>1.23 GB，日语 4.18%，速度 98.4%；比 v1.5 略弱但同档</td>
+</tr>
+</tbody>
+</table>
+<h3>6.2 离线翻译选型</h3>
+<table>
+<thead>
+<tr>
+<th>使用场景</th>
+<th>首选模型</th>
+<th>备选</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>正式书面 / 新闻 / 维基 / 长句 / 多语种</td>
+<td><strong>PLaMo 3 Translate 8B Q6_K</strong></td>
+<td>TranslateGemma 12B Q4_K_M</td>
+<td>日/英/韩三语全部第一（30.00 / 38.46 / 31.01），0 失败；7.0 GB，速度 33.1%</td>
+</tr>
+<tr>
+<td>英语为主 / 省显存 / 较快</td>
+<td><strong>Hy-MT3 7B Q4_K_M</strong></td>
+<td>Qwen3.5 9B Q4_K_M</td>
+<td>英语 37.16 第二，5.1 GB，速度 42.7%；日/韩略低于 TG12</td>
+</tr>
+<tr>
+<td>均衡稳定 / PLaMo 备选</td>
+<td><strong>TranslateGemma 12B Q4_K_M</strong></td>
+<td>Hy-MT3 7B Q4_K_M</td>
+<td>三项 29.35 / 36.84 / 30.49，全面均衡，0 失败；7.3 GB</td>
+</tr>
+<tr>
+<td>动画 / 对白 / Galgame / 歌词 / 轻小说</td>
+<td><strong>Sakura-14B v2.0beta1 IQ4_XS</strong></td>
+<td>Sakura-14B v1.5 IQ4_XS / PLaMo 3</td>
+<td>口语域历史横评语义最自然、错译少；v2 比 v1.5 更强，8.2 GB；正式长句不占优，且注意半角标点风格</td>
+</tr>
+<tr>
+<td>低显存（≤ 8 GB 可用）且质量可接受</td>
+<td><strong>TranslateGemma 4B Q4_K_M</strong></td>
+<td>—</td>
+<td>2.5 GB，综合 28.44，0 失败，速度 73.2%；比 12B 低约 4 chrF，适合短句/低配机</td>
+</tr>
+<tr>
+<td>极速 / 英语短句应急</td>
+<td>Hy-MT3 1.8B Q8_0（仅英语）</td>
+<td>TranslateGemma 4B Q4_K_M</td>
+<td>239.3 tok/s 最快，但英/韩失败句多、韩语 24.97；不建议用于生产字幕，优先 TG4</td>
+</tr>
+</tbody>
+</table>
+<h3>6.3 推荐组合（听写 + 翻译）</h3>
+<table>
+<thead>
+<tr>
+<th>使用场景</th>
+<th>推荐组合</th>
+<th>理由</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>默认 / 多语种正式内容</td>
+<td><strong>Cohere Transcribe 2.0 Q8_0 + PLaMo 3 Translate 8B Q6_K</strong></td>
+<td>听写综合第一、翻译三语第一，均 0 失败/稳定，适合大多数视频与文档</td>
+</tr>
+<tr>
+<td>日语动画 / 对白 / 视觉小说</td>
+<td><strong>Haas-ja-v1.5 F16 + Sakura-14B v2.0beta1 IQ4_XS</strong></td>
+<td>Haas 保留对白短句与语气词，Sakura 对白域译文最自然；此即旧版验证组合的升级（v1.5→v2）</td>
+</tr>
+<tr>
+<td>日语歌曲 / 演唱</td>
+<td><strong>faster-whisper large-v3（或 turbo）+ Sakura-14B v2.0beta1 IQ4_XS</strong></td>
+<td>large-v3 歌曲 CER 最低；turbo 可换速度；Sakura 对歌词/口语更自然</td>
+</tr>
+<tr>
+<td>英语为主</td>
+<td><strong>Qwen3-ASR 1.7B Q8_0 + PLaMo 3 / Hy-MT3 7B</strong></td>
+<td>Qwen FLEURS 英语第一；翻译按显存与质量选 PLaMo 或 Hy-MT3 7B</td>
+</tr>
+<tr>
+<td>显存紧张（如 8–12 GB）</td>
+<td><strong>faster-whisper large-v3-turbo F16 + TranslateGemma 4B Q4_K_M</strong>（或 Sakura v2 IQ4_XS）</td>
+<td>听写 1.62 GB、翻译 2.5 GB，显存占用最低；对白场景可保留 Sakura IQ4_XS 8.2 GB</td>
+</tr>
+<tr>
+<td>长音频批量 / 速度优先</td>
+<td><strong>faster-whisper large-v3-turbo F16 + Qwen3.5 9B Q4_K_M / Hy-MT3 7B</strong></td>
+<td>听写最快档、翻译速度约 43%，适合大批量处理；正式质量要求高仍建议 Cohere/PLaMo</td>
+</tr>
+</tbody>
+</table>
+<h3>6.4 实测补充：Haas-ja-v1.5 + Sakura v2 与 Cohere 2.0（分句修复）+ PLaMo 3 对照（2027-01-01）</h3>
+<p>在同一部约 77 分钟日语口语对白片源（有效语音区间约 104–4709 s）上，对比旧版组合与新版组合的<strong>端到端字幕结果</strong>：</p>
+<ul>
+<li><strong>旧版组合</strong>：Haas-ja-v1.5 F16 听写 + Sakura-14B v2.0beta1 IQ4_XS 翻译；</li>
+<li><strong>新版组合</strong>：Cohere Transcribe 2.0 Q8_0 听写（关闭 <code>--split-on-punct</code>，按 JSON 词级时间戳重建句级字幕后送翻译）+ PLaMo 3 Translate 8B Q6_K 翻译。</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>指标</th>
+<th style="text-align: right;">旧版（Haas v1.5 + Sakura v2）</th>
+<th style="text-align: right;">新版（Cohere 2.0 + PLaMo 3）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>字幕条数</td>
+<td style="text-align: right;">441</td>
+<td style="text-align: right;">419</td>
+</tr>
+<tr>
+<td>单字字幕</td>
+<td style="text-align: right;">29（含「听 / 看 / 还 / 也 / 好」等断词残片）</td>
+<td style="text-align: right;"><strong>0</strong></td>
+</tr>
+<tr>
+<td>≤2 字字幕</td>
+<td style="text-align: right;">111</td>
+<td style="text-align: right;">143（绝大多数为「啊。」「嗯。」等语气词）</td>
+</tr>
+<tr>
+<td>平均字数 / 中位字数</td>
+<td style="text-align: right;">5.6 / 5</td>
+<td style="text-align: right;">5.4 / 5</td>
+</tr>
+<tr>
+<td>中位字幕时长</td>
+<td style="text-align: right;"><strong>1.04 s</strong></td>
+<td style="text-align: right;">1.36 s</td>
+</tr>
+<tr>
+<td>&gt;10 秒长字幕</td>
+<td style="text-align: right;"><strong>1 条（最长 10.24 s）</strong></td>
+<td style="text-align: right;">7 条（最长 22.80 s）</td>
+</tr>
+<tr>
+<td>残留假名 / 失败句 / 非中文</td>
+<td style="text-align: right;">0 / 0 / 2（含 <code>zzzz</code> 幻觉）</td>
+<td style="text-align: right;"><strong>0 / 0 / 0</strong></td>
+</tr>
+<tr>
+<td>字幕总时长（覆盖率）</td>
+<td style="text-align: right;">578.6 s（12.6%）</td>
+<td style="text-align: right;"><strong>853.4 s（18.5%）</strong></td>
+</tr>
+<tr>
+<td>与另一版不重叠的独有句</td>
+<td style="text-align: right;">115 条（≥4 字 26 条）</td>
+<td style="text-align: right;">126 条（≥4 字 27 条）</td>
+</tr>
+</tbody>
+</table>
+<p><strong>观察与结论</strong></p>
+<ol>
+<li><strong>新版听写/断句质量明显更健康</strong>：单字字幕 29 → <strong>0</strong>；旧版把 <code>聞こえる?</code> 切成「听 / 得见吗?」两条，新版为完整「听得到吗？」；旧版的「啾 / 咕」类误译、<code>zzzz</code> 幻觉与单字残片在新版中消失，且无假名残留。</li>
+<li><strong>新版保留的语音信息更完整</strong>：字幕总覆盖时长约 853 s，比旧版 579 s 多约 47%；旧版漏掉较多短应答与语气词，但两边仍互有独有句（各约 115–126 条），并非新版单方面全包。</li>
+<li><strong>翻译风格各有优劣</strong>：旧版 Sakura v2 更口语、更懂语境（如「你可终于来了啊」比「终于来了呢」更自然；「不过，这才刚刚开始哦」比「但还没完呢」更顺）；新版 PLaMo 3 更简洁、直译，个别惯用语/委婉表达会按字面误译，且会把 Cohere 偶尔听岔的句子直接译出。</li>
+<li><strong>新版时间轴偏松、语气词偏多</strong>：新版中位时长 1.36 s，7 条超过 10 s、最长 22.8 s；纯语气词字幕约 127/419（30%），更像逐字稿。旧版时间轴更紧凑（中位 1.04 s、仅 1 条 &gt;10 s），连续观看节奏更好。</li>
+<li><strong>选型建议</strong>：追求「完整、无碎片、可直接使用」→ 选新版 Cohere 2.0（含分句重建）+ PLaMo 3；追求「口语自然、像字幕组译文」→ 最佳组合是 <strong>Cohere 2.0（新分句修复）听写 + Sakura-14B v2.0beta1 IQ4_XS 翻译</strong>；若继续用 PLaMo 3，建议后续增加单条字幕最大时长限制，并补充对白上下文/惯用语提示以减少字面误译。</li>
+</ol>
+<p><a id="repro"></a></p>
+<h2>七、可复现性、局限与数据说明</h2>
+<ul>
+<li><strong>可复现</strong>：评测脚本、逐句输出与分数 JSON 位于项目 <code>jobs/asr-bench/</code> 与 <code>jobs/mt-bench/</code>（<code>FINAL_REPORT.md</code>、<code>scores_*.json</code>、<code>mt_scores.json</code>、<code>translations/*.json</code>）。</li>
+<li><strong>未使用指标</strong>：本机未安装 PyTorch/COMET，未计算 COMET/COMET-Kiwi 语义指标；采用 sacreBLEU chrF（主）+ BLEU（辅）并辅以逐句审读（样例见 §5 对应报告）。COMET 可能在同义改写上给出不同排序，后续可在装好 torch 后复用已保存译文补算。</li>
+<li><strong>局限</strong>：
+  1. FLORES 是正式书面语，不能完全代表动画对白、歌词、口语；本报告已在 §6 按场景给出不同推荐，口语域历史结论来自 2026-12-23 对白/歌词横评。
+  2. 速度只在单机 RTX 4080 SUPER 16 GB 测得，受驱动、显存占用、并发影响；软件列表仅显示相对速度，避免误导。
+  3. 量化噪声：同一模型不同量化（Q8/Q6_K/Q4_K_M/IQ4_XS）可能带来小幅波动；本报告已验证 Sakura v2 Q6_K 与 IQ4_XS 差异在噪声内、Cohere F16 与 Q8_0 差异在噪声内。
+  4. 部分失败句（Hy-MT3 1.8B）按空输出计入分母，实际生产可用性比纸面分数更差。</li>
+<li><strong>版本记录</strong>：本报告整合 2026-12-29 至 2027-01-01 的 ASR 评测（LibriSpeech、FLEURS 英/日/韩、歌曲 LRC、Cohere F16）与离线翻译评测（FLORES-200 日/英/韩，FLORES chrF/BLEU，单流生成速度），以及 2026-12-23 对白/歌词横评的语域结论。软件最终保留 6 个 ASR 与 8 个离线翻译模型。</li>
+</ul>
+<hr>
+<p><em>报告生成日期：2027-01-01 · 评测环境：RTX 4080 SUPER 16 GB / i7-14700KF / 32 GB RAM / Windows 11 · VoiceTransl 1.32</em></p>
+  </article>
+</main>
+<footer class="footer-note">
+  数据来源：VoiceTransl 本地评测（jobs/asr-bench、jobs/mt-bench）；源码与报告：<a href="https://github.com/loopcc/VoiceTransl-Fix-WinCUDA">loopcc/VoiceTransl-Fix-WinCUDA</a>。速度数据仅代表本机测试环境，模型精度分数以测试集与指标口径为准。
+</footer>
+<script>
+document.querySelectorAll('.content table').forEach(function (t) {
+  var w = document.createElement('div');
+  w.className = 'table-wrap';
+  t.parentNode.insertBefore(w, t);
+  w.appendChild(t);
+});
+</script>
+</body>
+</html>

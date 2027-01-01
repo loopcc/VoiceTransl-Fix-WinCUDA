@@ -27,7 +27,7 @@ sys.stderr = _ORIGINAL_STDERR
 ROOT = Path(__file__).resolve().parents[1]
 CRISPASR_DIR = ROOT / "crispasr"
 AUDIO_FIXTURE = ROOT / "フリートークA 涼花みなせ.mp3"
-MODEL_FILE = CRISPASR_DIR / "qwen3-asr-1.7b-q4_k.gguf"
+MODEL_FILE = CRISPASR_DIR / "qwen3-asr-1.7b-q8_0.gguf"
 ALIGNER_FILE = CRISPASR_DIR / "qwen3-forced-aligner-0.6b-q4_k.gguf"
 EXECUTABLE = CRISPASR_DIR / "crispasr.exe"
 PARAM_FILE = CRISPASR_DIR / "param.txt"
@@ -50,7 +50,7 @@ class CrispASRWorkflowTest(unittest.TestCase):
             _recommended_backend_for_model("haas-ja-v1.0-f16.gguf"), "haas"
         )
         self.assertEqual(
-            _recommended_backend_for_model("qwen3-asr-1.7b-ja-anime-q8_0.gguf"),
+            _recommended_backend_for_model("qwen3-asr-1.7b-q8_0.gguf"),
             "qwen3-1.7b",
         )
         self.assertIsNone(_recommended_backend_for_model("custom-model.gguf"))

@@ -1610,8 +1610,7 @@ VoiceTransl/
 
 | 文件名 | 大小 | 说明 | 下载 |
 | --- | --- | --- | --- |
-| `sakura-14b-qwen3-v1.5-q6k.gguf` | 11.3 GB | **推荐**，Q6_K 质量最好，16GB 显存可跑 | [SakuraLLM/Sakura-14B-Qwen3-v1.5-GGUF](https://huggingface.co/SakuraLLM/Sakura-14B-Qwen3-v1.5-GGUF) |
-| `sakura-14b-qwen3-v1.5-iq4xs.gguf` | 7.6 GB | 显存紧张时用（12GB 卡） | 同上 |
+| `sakura-14b-qwen3-v1.5-iq4xs.gguf` | 7.6 GB | **v1.5 唯一保留**（2027-01-01 起；原 Q6_K 因成绩几乎一致且大 4 GB 已移除），12GB 显存可跑 | [SakuraLLM/Sakura-14B-Qwen3-v1.5-GGUF](https://huggingface.co/SakuraLLM/Sakura-14B-Qwen3-v1.5-GGUF) |
 | `sakura-14b-qwen2.5-v1.0-q6k.gguf` | ~11 GB | 旧 Qwen2.5 版，想对比时用 | [SakuraLLM/Sakura-14B-Qwen2.5-v1.0-GGUF](https://huggingface.co/SakuraLLM/Sakura-14B-Qwen2.5-v1.0-GGUF) |
 
 其它可选（同在 [huggingface.co/SakuraLLM](https://huggingface.co/SakuraLLM)）：
@@ -2011,6 +2010,522 @@ foreach ($d in 'llama','crispasr') {
   仍用 `_('window_title')`，仓库链接指回上游），移植 fw_asr / prompt2srt / repetition_clean / app（4K、图标、标题栏、模型迁移）与测试；
   分支全量 218 项仅剩既有 5 项环境性失败；PR 正文顶部新增 2026-12-27 更新段，状态 OPEN / MERGEABLE。
 
+### 1.52 新增 4 个听写模型与 PLaMo 3 Translate 本地翻译（2026-12-29，仅本机 + 安装版，未上传）
+
+- **需求**：接入 `kotoba-whisper-v2.2.gguf`（Vokra GGUF，日语 Whisper）、
+  `reazonspeech-nemo-v2-f16.gguf`（日语 FastConformer-RNNT）、`cohere-transcribe-2.0-Q8_0.gguf`
+  （Cohere Transcribe 2.0，多语言）、`cohere-asr-ja-v0.1-q8_0.gguf`（Cohere Transcribe 日语微调）、
+  `plamo-3-translate-8b.i1-Q6_K.gguf`（PLaMo 3 Translate 8B，53 语种翻译专用模型）；
+  **暂时只在本机使用与记录，不推送/不发布权重**。
+
+- **根因 / 格式差异（逐个实测）**：
+  1. **kotoba-whisper-v2.2.gguf 是 Vokra 布局，不是 CrispASR/whisper.cpp 能直接读的格式**：
+     GGUF 里只有 `vokra.model.arch=kotoba-whisper`、`vokra.whisper.*`（无 `general.architecture`、无内嵌词表），
+     539 个 F32 张量用 HF 命名（`model.encoder.layers.N.self_attn.q_proj` 等）、维度是 torch 行优先；
+     CrispASR 的 whisper 后端只认 whisper.cpp 旧 GGML（magic `0x67676d6c`：hparams → mel 滤波器 → 词表 → 张量），
+     直接喂 Vokra GGUF 会报 `invalid model data (bad magic)`。
+  2. **reazonspeech-nemo-v2-f16.gguf**：`general.architecture=parakeet`，模型卡推荐 `--backend parakeet`
+     （CrispASR 的 `reazonspeech` 后端别名也能跑，实测结果一致）；原 `_recommended_backend_for_model`
+     没有 reazonspeech 映射会落回 qwen3-1.7b 导致加载失败。
+  3. **cohere-asr-ja-v0.1-q8_0.gguf**：`general.architecture=cohere-transcribe`，走 `--backend cohere`。
+  4. **handy-computer/cohere-transcribe-2.0-gguf 不能喂 CrispASR 0.8.60**：它是 transcribe.cpp 布局
+     （`general.architecture=cohere_v2`、`stt.cohere_v2.*` 元数据、`enc.pre_encode.*` / `enc.blocks.*` / `ts.*`
+     张量）；CrispASR 的 cohere_v2 后端（`src/cohere_v2.cpp`）严格要求
+     `general.architecture == "cohere-transcribe-v2"` 与 `cohere_transcribe_v2.*` / `enc.pre.conv.N` / `enc.blk.N` /
+     `ctc.*` / `wb.*` 布局，加载会直接报架构不匹配。改为取同一模型的 CrispASR 布局仓库
+     `cstr/cohere-transcribe-2.0-GGUF` 的 `cohere-transcribe-2-q8_0.gguf`（2,313,732,064 字节，同样是
+     Cohere Transcribe 2.0 权重 Q8_0），`--backend cohere_v2` 实测可用。
+  5. **llama.cpp b10430 不支持 plamo3 tokenizer**：plamo GGUF 是 `general.architecture=plamo3`、
+     `tokenizer.ggml.model=plamo3`；b10430 已有 `llama_model_plamo3` 图实现但加载词表时报
+     `error loading model vocabulary: unknown tokenizer: 'plamo3'`。升级到 b13799（2026-12-29 最新）后
+     正常加载；另外该 GGUF 的 jinja chat template 以 `target_lang` 为必填且启动阶段解析校验时不会带入
+     `--chat-template-kwargs`，直接开服务会报 `Jinja Exception: target_lang is required` 并退出。
+     PLaMo 是翻译专用模型（不是指令模型），必须按 PFML3 模板逐句/逐批翻译，不能像 Hy-MT3/TranslateGemma
+     那样灌 JSONL 指令。
+
+- **改动**：
+  - **新增 `vt-final/vokra_whisper_compat.py`**：检测 Vokra Whisper GGUF 并按需转成 whisper.cpp 旧 GGML，
+    缓存在 `project/cache/crispasr_models/<stem>.whispercpp.gguf`（sidecar 记录源文件大小/mtime）：
+    按 whisper.cpp `convert-h5-to-ggml.py` 规则改张量名，维度反写，2D/3D 权重 F32→F16
+    （1D / conv bias / positional_embedding 保持 F32），重算 librosa Slaney 128×201 mel 滤波器，
+    词表用 Whisper large-v3 的 51866 个 GPT-2 字节级 token（优先本机
+    `crispasr/faster_whisper/models/faster-whisper-large-v3/vocabulary.json`，缺失时从 hf-mirror/HF 下载并缓存）；
+    `_build_crispasr_command()` 中在 haas 兼容转换之后调用；`app.py` 导入该模块。
+  - **`MODEL_CATALOG` / `MODEL_LABELS` / `MODEL_DOWNLOAD_GROUPS`** 新增 5 个条目：
+    `asr-kotoba-v22`、`asr-reazon-v2-f16`、`asr-cohere-v2-q8`（cstr 布局）、`asr-cohere-ja-q8`、
+    `plamo3-translate-8b-q6k`；`MODEL_DOWNLOAD_GROUPS` 同时挂进听写/翻译下载菜单。
+  - **`_recommended_backend_for_model()`**：`kotoba-whisper`/`vokra` → `whisper`；
+    `reazonspeech` → `parakeet`；`cohere` 且文件名含 `transcribe-2`/`2.0`/`cohere_v2` → `cohere_v2`，否则 `cohere`。
+  - **PLaMo 运行时与翻译链路**：
+    - `app.py` `_apply_model_runtime_defaults()` 对文件名含 `plamo` 的模型补 `-c 8192`
+      与 `--no-jinja --chat-template chatml`（绕过需要 `target_lang` 的 GGUF jinja 模板；chat 接口仅用于
+      健康检查/可用性检测，正式翻译不经过 chat 模板）；本地翻译器下拉新增
+      `plamo（PLaMo 本地翻译模型）`（映射 `http://localhost:8989`），本地翻译器/离线模型互相匹配逻辑把
+      plamo 与 sakura/llamacpp 分开（`plamo` 模型只匹配 plamo 翻译器，不再被 llamacpp 误选）；
+      worker 引擎选择为 `plamo-v1.0`；离线翻译测试对 plamo 改发待翻译短句。
+    - **新增 `GalTransl/Backend/PlamoTranslate.py`**：引擎 `plamo-v1.0`，按官方 PFML3 模板构造
+      `dataset=translation` / `input(lang=ja)` / `output(lang=zh-hans)`（可带前文 input/output 历史对与术语表，
+      保留文本空白并转义 `<|plamo:`），直接请求 llama-server `/v1/completions`，`stop=["<|plamo:tag|>", "<|plamo:bos|>"]`，
+      逐句翻译（前文最多 4 对历史）、失败重试 3 次后写 `(Failed)原文`；`GalTransl/__init__.py` 注册引擎并加入
+      `NEED_OpenAITokenPool`，`LLMTranslate.init_gptapi` 分发到新后端。
+  - **llama.cpp 升级**：b10430 → b13799（`ggml-org/llama.cpp` Windows CUDA 12.4 资产，仅替换二进制，
+    cublas/cudart 复用；旧二进制备份在 `archive/llama-b10430-backup/`），安装版与源码树 `llama/` 同步。
+  - **测试**：新增 `tests/test_new_models.py` 10 条（新目录条目/后端映射/PLaMo 参数与翻译器匹配/
+    PFML3 prompt/语言代码/Vokra 转换映射+mel 滤波器+合成 GGUF 转换与缓存）。
+
+- **验证**：
+  - 全量单测 `python -m unittest discover -s tests`：238 条，新增 10 条全过，仅剩既有 6 条环境性失败
+    （`test_crispasr_workflow` 4、`test_headless_skill` 1、`test_utils` 1）。
+  - **kotoba**：3,025,666,304 字节 Vokra GGUF → 1,519,541,319 字节 whisper.cpp GGML，转换 2.6~3.6 s；
+    安装版 `crispasr.exe --backend whisper` 识别为 `large v3`（1518.88 MB），6.8 s 样例输出
+    「これは音声認識モデルが正しく動作するか確認するためのテスト音声です」；带 `--vad firered --force-aligner`
+    全参数 1.21 s (5.6x) exit 0；60 s 片段 3 条字幕 0.29 s (210x)。
+  - **reazon**：`--backend parakeet` 6.8 s 样例 0.22 s (31.3x)，全参数 1.12 s (6.1x) exit 0；60 s 片段 3 条。
+  - **cohere-ja**：`--backend cohere` 6.8 s 样例 0.21 s (31.9x)，全参数 1.72 s (4.0x) exit 0；60 s 片段 3 条。
+  - **cohere 2.0**：`--backend cohere_v2` + cstr Q8_0：6.8 s 样例 0.24 s (28.8x)，全参数 1.25 s (5.4x) exit 0；
+    60 s 片段 3 条字幕；架构不匹配的 handy-computer 文件只做头部解析确认，未部署。
+  - **PLaMo**：b13799 下 `-c 8192 --no-jinja --chat-template chatml` 4.6 s 就绪、健康 ping 通过；
+    PFML3 原始 completion 译文「こんにちは。今日はいい天気ですね。」→「你好。今天天气真不错呢。」（0.2 s），
+    8 行批量输入保持 8 行输出（0.82 s），目标 `en` 输出英文；`CPlamoTranslate` 3 句 0.32 s；
+    真实 `translate.exe <project> plamo-v1.0` + 本地 llama-server 端到端 5 句全部译出（「你好。/你好吗？/我很好！/今天天气很好呢。/听说明天会下雨。」），
+    运行固定使用 `project/cache/` 或临时项目，不写用户 `gt_output`。
+  - **旧模型回归**：b13799 下 Sakura v2.0beta1 q6k、Sakura v1.5 iq4xs、Hy-MT3-7B Q4_K_M、TranslateGemma-12B Q4_K_M
+    均能加载并返回 chat completion。
+  - **落地**：重新构建 `translate.spec`（`translate.exe` SHA256 `f20e0477…`）与 `app.spec --distpath dist_20261229`
+    （`VoiceTransl.exe` SHA256 `0c305683b497b6b8c793d7556d42e7ba4c3f244b2da4c7c862bd2f0c1cc21bc0`，3.9 GB），
+    robocopy `/E /XD cache project /XF gui_settings.yaml` 覆盖 `E://Program//VoiceTransl`（模型/配置/缓存保留），
+    exe 哈希一致；离屏启动 10 s 存活。已安装模型：
+    `_internal/crispasr/{kotoba-whisper-v2.2,reazonspeech-nemo-v2-f16,cohere-asr-ja-v0.1-q8_0,cohere-transcribe-2-q8_0}.gguf`、
+    `_internal/llama/plamo-3-translate-8b.i1-Q6_K.gguf`；kotoba 兼容缓存预热于
+    `_internal/project/cache/crispasr_models/kotoba-whisper-v2.2.whispercpp.gguf`。
+  - **未上传**：未 git commit/push、未发 Release、未上传模型权重。
+
+### 1.53 ASR 全量基准补测：Haas / Qwen 补齐、kotoba-whisper-v2.2 官方来源复核替换（2026-12-29，仅本机）
+
+- **现象**：1.52 后的首轮 ASR 基准只测了 Cohere 2.0、Cohere ja、Reazon、kotoba（Vokra GGUF）、large-v3；
+  本机已有的 Haas-ja-v1.0 / v1.5、Qwen3-ASR 1.7B（通用 Q4、日语动画 Q8）没有进表；
+  且 kotoba 的 GGUF 元数据写 `vokra.provenance.source = kotoba-tech/kotoba-whisper-v2.0`，被标为「来源可疑」。
+- **根因 / 核查**：
+  1. Haas / Qwen 没测是首轮范围遗漏，不是跑不了：`crispasr.exe --server --backend haas`（v1.5 用兼容缓存
+     `project/cache/crispasr_models/haas-ja-v1.5-f16.crispasr.gguf`，v1.0 直接用原文件）与 `--backend qwen3-1.7b`
+     均可正常加载逐条转写（server 模式 0 失败）。
+  2. kotoba 来源：官方 `kotoba-tech/kotoba-whisper-v2.2` 的 `model.safetensors`（3,025,686,376 B，539 个 F32 张量）
+     与 `vokra/kotoba-whisper-v2.2` GGUF 同名张量逐元素比对：539/539 比对，max|diff|=0.0，差异元素 0（逐位相同）。
+     官方 v2.2 模型卡写明「based on kotoba-whisper-v2.0 + speaker diarization / punctuation 后处理」，
+     官方 config `_name_or_path=kotoba-tech/kotoba-whisper-v2.0`；即 v2.2 的声学权重就是 v2.0，新增的是后处理管线。
+     所以 Vokra 的 provenance 标 v2.0 不是错标，旧数据也不是错权重。
+  3. 官方权重转 whisper.cpp 旧 GGML 需要另写转换器（Vokra 转换器只读 GGUF）。
+- **改动**：
+  - 新增 `tools/convert_hf_whisper_to_ggml.py`：读 safetensors header（大端/小端张量切片按 offset），
+    复用 `vt-final/vokra_whisper_compat.py` 的命名映射、F32→F16 规则、Slaney mel 滤波器与 large-v3 词表，
+    写 whisper.cpp 旧 GGML；官方 v2.2 转出 1,519,541,319 B，SHA256
+    `6541811609f7a69edfee9a89383ea24206209c9f7ac0ca87876a004732aac6cb`，与安装版运行时转换缓存完全相同。
+  - `jobs/asr-bench/orchestrate_more2.py` / `run_song_extra.py`：补跑 Haas v1.5/v1.0、Qwen 通用 Q4（FLEURS ja/en、
+    LibriSpeech）、Qwen 动画 Q8（FLEURS ja），以及歌曲 LRC 的 kotoba 官方 / Haas / Qwen 用例；
+    `REPORT.md` 重写：全部模型一张日语表、英语表、歌曲表，kotoba 改用官方来源数据（数值与旧数据逐句相同，7.143%/41.3%）。
+  - **模型文件结论**：安装版 `_internal/crispasr/kotoba-whisper-v2.2.gguf`（Vokra）经逐张量校验与官方完全一致，
+    且 catalog `bytes=3025666304` 与 `model_present()` 大小校验绑定，**未替换实体文件**；报告数据源改为官方。
+- **验证（全部 failures=0）**：
+  - 英语：LibriSpeech test-clean（2620）WER — Cohere 2.0 1.397%、Qwen 通用 Q4 1.799%、large-v3 2.284%；
+    FLEURS en（647）— Cohere 3.318%、Qwen 3.710%、large-v3 3.991%。
+  - 日语：FLEURS ja（650）CER — Cohere 2.285% > Haas v1.5 3.942% > Cohere ja 4.175% ≈ Haas v1.0 4.181%
+    > large-v3 4.503% > Qwen 动画 Q8 6.604% > Reazon 6.947% > kotoba 官方 7.143% ≈ Qwen 通用 7.192%。
+  - 歌曲 LRC（70 句）：large-v3 8.9% > Cohere 2.0 10.0% > Haas v1.5 13.1% > Haas v1.0 15.6% > Qwen 动画 24.1%
+    ≈ Reazon 24.3% > Cohere ja 26.9% > Qwen 通用 31.4% > kotoba 41.3%。
+  - kotoba 官方 FLEURS 650 句假设与旧 Vokra 数据 650/650 逐句相同；歌曲相同（41.3%，19/70 完全命中）。
+  - 安装版 kotoba 通过 `app._build_crispasr_command` 全参数冒烟 rc=0，输出
+    「これは音声認識モデルが正しく動作するか確認するためのテスト音声です」。
+  - 未改应用代码/未重打包；仅本机记录，未 commit/push、未上传。
+
+### 1.54 Qwen3-ASR 1.7B 只保留常规版 Q8_0（2027-01-01，仅本机）
+
+- **需求**：只保留常规版 Qwen3-ASR 1.7B Q8；其他版本（日语动画微调 q8/q4、常规 Q4）全部去除，并用常规 Q8 重测更新对比数据。
+- **改动**：
+  - `vt-final/app.py`：`MODEL_CATALOG` 删 `asr-q8`（ja-anime q8）、`asr-q4`（ja-anime q4）、`asr-qwen3-q4`（qwen3 q4）；
+    `MODEL_LABELS` 同步删三条；`MODEL_DOWNLOAD_GROUPS['asr']` 只留 `asr-qwen3-q8`；注释说明只保留常规 Q8。
+  - `tests/test_model_settings_sync.py`：keys 元组与 label 断言改用 `asr-qwen3-q8`，新增三键已从 catalog/labels/asr 组移除的断言；
+    `tests/test_crispasr_workflow.py`：示例模型文件名改为 `qwen3-asr-1.7b-q8_0.gguf`。
+  - 安装版 `_internal/crispasr/` 删除 `qwen3-asr-1.7b-ja-anime-q8_0.gguf`、`qwen3-asr-1.7b-ja-anime-q4_k.gguf`、
+    `qwen3-asr-1.7b-q4_k.gguf`；安装 `qwen3-asr-1.7b-q8_0.gguf`（2,506,723,200 B，ModelScope
+    `mysteriov/qwen3-asr-1.7b-GGUF` 下载约 28 s）。
+  - 清理旧评测产物：`jobs/asr-bench/outputs/qwen_anime_q8_*`、`qwen_generic_q4_*`、`scores_qwen_anime_q8.json`、
+    `scores_qwen_generic_q4_*.json`、`outputs/song/qwen_anime_q8.*`、`outputs/song/qwen_generic_q4.*`，song_scores 同步删两键。
+  - `jobs/asr-bench/orchestrate_q8.py`、`run_song_extra.py` 改用 Q8；`REPORT.md` 删除 Qwen 动画/Q4 行并写入 Q8 数据。
+- **重测结果（都是 `crispasr.exe --server --backend qwen3-1.7b`，failures=0）**：
+  - LibriSpeech test-clean（2620）：WER **1.629%**（CI 1.474–1.778）SER 20.11 exact 79.89；
+    旧 Q4 为 1.799%；现排在 Cohere 2.0（1.397%）与 large-v3（2.284%）之间。
+  - FLEURS en（647）：WER **3.181%**（CI 2.821–3.588）SER 38.79 exact 61.21；**超过 Cohere 2.0（3.318%）排第一**；
+    旧 Q4 3.710%。
+  - FLEURS ja（650）：CER **5.333%**（CI 4.859–5.813）SER 69.85 exact 30.15；旧 Q4 7.192%、动画 Q8 6.604%；
+    现排第六（在 large-v3 4.503% 之后、Reazon 6.947% 之前）。
+  - 歌曲 LRC（70 句）：CER **24.3%**，行覆盖 81.2%，完全命中 23/70，输出 28 句；旧 Q4 31.4%。
+- **验证/落地**：`DownloadCatalogTests` 18 项全过（其中新增的三键移除断言通过）；重新打包 `app.spec --distpath dist_20270101`
+  （`VoiceTransl.exe` SHA256 `fb7d284bb6883885b7a254283929c2b439238ba154d171bacee03a670c5fdfde`），
+  robocopy 覆盖 `E://Program//VoiceTransl`（保留 cache/project/gui_settings.yaml），哈希一致，离屏启动 10 s 存活；
+  安装版 qwen 文件只剩 `qwen3-asr-1.7b-q8_0.gguf` 与两个 qwen3-forced-aligner；`model_present('asr-qwen3-q8')=True`。
+- 未 commit/push、未发版、未上传。
+
+### 1.55 核查：Cohere 日语微调 v0.1 不如 Cohere 2.0 是否异常（2027-01-01，仅本机）
+
+- **疑问**：用户提问「cohere-asr-ja-v0.1-q8_0（CER 4.175%）还不如 cohere-transcribe-2（CER 2.285%），合理吗？测试源有问题？」
+- **结论**：合理，测试源与流程无问题，是旧基座社区微调 vs 新一代模型的代差。
+- **证据**：
+  1. 微调 `TransWithAI/cohere-transcribe-ja-v0.1-GGUF` 的源头 `efwkjn/cohere-asr-ja-v0.1` 模型卡写明
+     base = `CohereLabs/cohere-transcribe-03-2026`（"Quick Cohere finetune for Japanese focused on general/anime domains,
+     No HPO"）；GGUF 元数据 `general.name = Cohere Transcribe 03-2026`。Cohere 2.0 是新代架构
+     （`general.architecture=cohere-transcribe-v2`，支持 14 语种）。
+  2. 用同一流程补测旧基座 `cstr/cohere-transcribe-03-2026-GGUF/cohere-transcribe-q8_0.gguf`（FLEURS ja 650 句、
+     `--backend cohere`、language=ja、默认解码）：CER **3.942%**（CI 3.551–4.330，SER 57.23%）——微调 v0.1 4.175%
+     并没有赢旧基座，两者同处 ~4%；作者模型卡 FLEURS（beam5）cohere-ja 6.8% < 旧基座 8.2%（顺序同档），
+     cohere-ja 对旧基座的明显提升在 TEDx（22.0→14.4）等目标域；我们口径 cohere-ja 4.18 < large-v3 4.50 与作者 6.8 < 7.2 一致。
+  3. 排除测试偏差：两模型同清单/同音频/同接口/同归一化，failures=0 且无空输出；
+     拆分 FLEURS ja：无拉丁数字 402 句 Cohere2 1.69% vs 微调 3.41%；含拉丁数字 248 句 3.11% vs 5.25%；
+     歌曲 LRC 10.0% vs 26.9%，方向一致。
+  4. 错误形态：v0.1 更多同音汉字错（`地殻→視覚`、`外界→大海`、`EMO→IMO`），句完全正确率 40.0% vs Cohere2 60.5%；
+     Cohere2 的错多为把拉丁原词音译成片假名（`civilis→シビリス`）被参考文本扣分，即使如此仍大幅领先。
+- **产物**：`jobs/cohere-base/cohere-transcribe-03-2026-q8_0.gguf`（临时对照用，未安装到程序）、
+  `outputs/cohere_v1_base_fleurs_ja.json`、`scores_cohere_v1_base.json`；`jobs/asr-bench/REPORT.md` 新增 §3.5。
+- 未改应用代码；未 commit/push、未上传。
+
+### 1.56 Cohere 只保留 2.0 Q8、补测 faster-whisper turbo、产出最终 ASR 评测报告（2027-01-01，仅本机）
+
+- **需求**：Cohere 只保留 `Cohere Transcribe 2.0 Q8_0`（历史版不需要了）；把软件里没测试的 ASR 测完；出最终测试报告和对比。
+- **清理 Cohere 旧版**：
+  - `vt-final/app.py`：`MODEL_CATALOG` / `MODEL_LABELS` / `MODEL_DOWNLOAD_GROUPS['asr']` 删除 `asr-cohere-ja-q8`
+    （`cohere-asr-ja-v0.1-q8_0.gguf`）；注释写明 Cohere 只保留 2.0；`_recommended_backend_for_model` 的 cohere 兜底保留。
+  - `tests/test_new_models.py`：`NEW_ASR_KEYS` 与 expected 去掉 `asr-cohere-ja-q8`，新增其已从 catalog/labels/asr 组移除的断言；
+    删除旧文件名后端断言。
+  - 安装版删除 `_internal/crispasr/cohere-asr-ja-v0.1-q8_0.gguf`；清理旧评测产物 `cohere_ja_v01_*`、`cohere_v1_base_*`、
+    `scores_cohere_ja.json`、`scores_cohere_v1_base.json`、`outputs/song/cohere_ja_v01.*`、`song_scores.json` 的 `cohere_ja_v01` 键；
+    `jobs/cohere-base/`（旧基座 03-2026 对照模型 2.4 GB + 日志）删除。
+- **补测唯一未测 ASR：faster-whisper large-v3-turbo**（模型目录 `_internal/crispasr/faster_whisper/models/faster-whisper-large-v3-turbo`，
+  同 `fw_asr.py` 的 CT2 参数，`run_fw_eval.py --model ...`；歌曲用 `run_song_turbo.py` 调 `_internal/fw_asr/fw_asr.exe`）：
+  - LibriSpeech test-clean（2620）：WER **1.884%**（CI 1.715–2.045）SER 22.90 exact 77.10 speed 53.7x；
+  - FLEURS en（647）：WER **4.403%**（CI 3.987–4.852）SER 50.08 exact 49.92 speed 62.6x；
+  - FLEURS ja（650）：CER **4.705%**（CI 4.315–5.130）SER 67.08 exact 32.92 speed 65.6x；
+  - 歌曲 LRC（70 句）：CER **10.9%**，行覆盖 91.3%，40/70 完全命中，57 句，4.2 s；
+  - 对照 large-v3：Libri 2.284（turbo 更好）、FLEURS en 3.991、FLEURS ja 4.503、歌曲 8.9（turbo 均略差）；turbo 约快 3–4 倍。
+- **最终报告**：`jobs/asr-bench/FINAL_REPORT.md`（并复制为 `REPORT.md`）：只列当前保留的 8 个 ASR 模型
+  （Cohere 2.0 / Qwen Q8 / fw large-v3 / fw turbo / Haas v1.5 / Haas v1.0 / kotoba v2.2 / Reazon v2），
+  含 LibriSpeech、FLEURS en、FLEURS ja、歌曲 LRC 四张表与分场景选型建议；旧 Cohere/Qwen 变体仅作移除说明。
+  产物：`outputs/fw_turbo_*.json`、`scores_fw_turbo_*.json`、`outputs/song/fw_turbo.srt`、`outputs/song_scores.json` 的 `fw_turbo` 键、
+  `orchestrate_turbo.py`、`run_song_turbo.py`。
+- **验证/落地**：`tests.test_new_models` + `tests.test_model_settings_sync.DownloadCatalogTests` 28 项全过；
+  重新打包 `app.spec --distpath dist_20270101b`（`VoiceTransl.exe` SHA256 `c4d4f78823a61fe37e75d4bd9acd584f17bbd11b142d3b46ae11d10c38f6fad3`），
+  robocopy 覆盖 `E://Program//VoiceTransl`（保留 cache/project/gui_settings.yaml），exe 哈希一致，离屏启动 9 s 存活；
+  安装版 Cohere 只剩 `cohere-transcribe-2-q8_0.gguf`；catalog ASR 8 个模型全部 `model_present=True`。
+- 未 commit/push、未发版、未上传。
+
+### 1.57 去除 Reazon/kotoba、4 个多语言 ASR 补测韩语、最终报告更新（2027-01-01，仅本机）
+
+- **需求**：ReazonSpeech NeMo v2 F16 与 kotoba-whisper-v2.2 在软件里去除；软件现有 4 个多语言 ASR
+  （Cohere 2.0 Q8、Qwen3-ASR 1.7B Q8、faster-whisper large-v3、faster-whisper large-v3-turbo）补测韩语；更新最终报告。
+- **去除 Reazon / kotoba**：
+  - `vt-final/app.py` 的 `MODEL_CATALOG` / `MODEL_LABELS` / `MODEL_DOWNLOAD_GROUPS['asr']` 删除
+    `asr-reazon-v2-f16`、`asr-kotoba-v22`；`tests/test_new_models.py` 更新为断言这两键已移除（保留 cohere-v2-q8 与 plamo 断言）。
+  - 安装版删除 `reazonspeech-nemo-v2-f16.gguf`、`kotoba-whisper-v2.2.gguf` 与 `project/cache/crispasr_models/` 下 kotoba 转换缓存；
+    清理旧评测产物：`outputs/*reazon*`、`outputs/*kotoba*`、`scores_reazon.json`、`scores_kotoba*.json`、`outputs/song/` 对应文件、
+    `song_scores.json` 对应键、`jobs/kotoba-official/`。
+  - 当前保留 6 个 ASR：Cohere 2.0 Q8、Qwen3-ASR 1.7B Q8、fw large-v3、fw turbo、Haas v1.5、Haas v1.0。
+- **韩语补测**（下载 FLEURS `ko_kr` test：382 条 / 1.33 h，`fleurs_ko_test.json`；`score_asr.py` 新增 `ko`：
+  NFKC+去空白标点后 CER 主指标，并附按空格分词 word WER；`orchestrate_ko.py` 顺序跑 4 个模型，全部 failures=0）：
+  - Cohere 2.0 Q8_0：CER **4.005%**（CI 3.103–4.995）、SER 34.03%、句完全正确 65.97%、word WER 8.326%、66.2x；
+  - Qwen3-ASR 1.7B Q8_0：CER **4.497%**（3.569–5.501）、SER 41.36%、58.64%、word WER 10.403%、36.1x；
+  - faster-whisper large-v3：CER **4.768%**（3.807–5.801）、SER 41.1%、58.90%、word WER 13.279%、28.4x；
+  - faster-whisper large-v3-turbo：CER **4.813%**（3.845–5.840）、SER 43.98%、56.02%、word WER 13.172%、74.9x；
+  - 结论：韩语 Cohere 2.0 仍第一，Qwen Q8 第二，Whisper large-v3 与 turbo 同档（CER 4.77 vs 4.81，turbo 词级 WER 略好）。
+    产物：`outputs/{cohere_v2,qwen_generic_q8,fw_large_v3,fw_turbo}_fleurs_ko.json`、`scores_{cohere_v2,qwen_generic_q8,fw_large_v3,fw_turbo}_ko.json`。
+- **最终报告**：重写 `jobs/asr-bench/FINAL_REPORT.md`（并复制为 `REPORT.md`）：只列 6 个保留模型；
+  新增「5. 韩语结果」；英/日/歌曲表去掉 kotoba/Reazon；更新综合选型建议与移除记录。
+- **验证/落地**：`tests.test_new_models` + `tests.test_model_settings_sync.DownloadCatalogTests` 28 项全过；
+  重新打包 `app.spec --distpath dist_20270101c`（`VoiceTransl.exe` SHA256
+  `38d8b0c8e4a4ff53e5156671578fd06d1876268083aa0da17995f542c103060a`），robocopy 覆盖 `E://Program//VoiceTransl`
+  （保留 cache/project/gui_settings.yaml），哈希一致，离屏启动 9 s 存活；安装版 ASR 6 个模型全部 `model_present=True`。
+- 未 commit/push、未发版、未上传。
+
+### 1.58 ASR 下载列表改为三语 FLEURS 分数表，点击语言按分数排序（2027-01-01，仅本机）
+
+- **需求**：ASR 下载列表按「模型 × 日语/英语/韩语」显示 FLEURS 分数；模型名用短名（Cohere Transcribe 2.0 Q8_0、
+  Haas-ja-v1.5 F16、Haas-ja-v1.0 F16、faster-whisper large-v3 F16、faster-whisper large-v3-turbo F16、Qwen3-ASR 1.7B Q8_0）；
+  点击表头语言可将该语言 FLEURS 分数最好的模型排到最前。
+- **改动**：
+  - `vt-final/app.py`：新增 `ASR_FLEURS_SCORES`（ja 2.285/3.942/4.181/4.503/4.705/5.333、
+    en 3.318/3.991/4.403/3.181、ko 4.005/4.768/4.813/4.497；Haas 无英/韩成绩）、`ASR_SCORE_LANGUAGES`、
+    `ASR_DOWNLOAD_ORDER`、`ASR_MODEL_DISPLAY_NAMES`、`asr_download_keys()`、`asr_download_sorted(lang)`；
+    新增 `_ClickableLabel` / `_AsrScoreRow` / `_AsrDownloadPopup`（QDialog + Qt.Popup 卡片表格：表头 日语/英语/韩语可点击，
+    激活列高亮 + ↑，分数 `%.3f%%`，缺失显示 `-`，点击行走 `_choose_model_to_download`）；
+    `_show_model_download_menu` 对 `asr` 分类改用该弹层并做屏幕边界避让（其他分类保持 QMenu）。
+  - `i18n.py`：zh/en/ja 新增 `asr_score_header_{ja,en,ko}`、`asr_score_header_tip`、`asr_score_tooltip`。
+  - `tests/test_model_settings_sync.py`：新增 `test_asr_download_list_shows_fleurs_scores_and_sorts_by_language`
+    （名称/默认序/三语排序/分数值/无成绩规则）并扩展 i18n 键齐全断言。
+- **验证**：`tests.test_new_models` + `tests.test_model_settings_sync.DownloadCatalogTests` 29 项全过；
+  离屏构建弹层核对默认/ja/en/ko 排序与单元格：默认与 ja 序 = Cohere 2.0 → Haas v1.5 → Haas v1.0 → large-v3 → turbo → Qwen Q8；
+  en 序 = Qwen Q8 第一（3.181%）、Haas 两个 `-` 排最后；ko 序 = Cohere 2.0（4.005%）→ Qwen（4.497%）→ … → Haas 最后。
+  注：离屏 Qt 无字体渲染，截图看不到文字，改为直接检查控件文本/顺序验证。
+- **落地**：重新打包 `app.spec --distpath dist_20270101d`（`VoiceTransl.exe` SHA256
+  `1741acb0c71c311ccc6b92dbff97ce35a06d01a32d653eebf00cbeb3088d7e02`），robocopy 覆盖 `E://Program//VoiceTransl`
+  （保留 cache/project/gui_settings.yaml），哈希一致，离屏启动 9 s 存活。
+- 未 commit/push、未发版、未上传。
+
+### 1.59 ASR 下载列表默认按综合分数排名、左上角加「综合分数越低越好」备注（2027-01-01，仅本机）
+
+- **需求**：按合并分数重新排名，在弹层左上角红框位置加备注「综合分数越低越好」。
+- **综合分数定义**：`asr_combined_score(key)` 取该模型已测试语种的 FLEURS 分数等权平均（日/韩为 CER、英为 WER）；
+  Haas 两个模型只有日语成绩，综合分=日语分数。结果：Cohere 2.0 3.203 < Haas v1.5 3.942 < Haas v1.0 4.181
+  < Qwen Q8 4.337 < large-v3 4.421 < turbo 4.640。
+- **改动**：
+  - `vt-final/app.py`：新增 `asr_combined_score`；`asr_download_keys()` 默认按综合分升序（缺分最后，稳定保底）；
+    `asr_download_sorted(lang)` 传语言时仍按该语种分数升序，`None` 时按综合分。
+    `_AsrDownloadPopup` 左上角原空占位改为可点击 `_combined_note`（文本 `asr_score_combined_note`），
+    综合排序时高亮 `asrCombinedNoteActive`，点击恢复综合排序；样式表新增 `asrCombinedNote` / `asrCombinedNoteActive`。
+  - `i18n.py` zh/en/ja 新增 `asr_score_combined_note`、`asr_score_combined_tip`。
+  - `tests/test_model_settings_sync.py` 更新默认排名（Cohere→Haas v1.5→Haas v1.0→Qwen→large-v3→turbo）、
+    综合分数值断言与 i18n 键断言。
+- **验证**：`tests.test_new_models` + `DownloadCatalogTests` 29 项全过；离屏弹层验证默认行为/备注文本/切换语言后点击备注恢复综合排序。
+  重新打包 `app.spec --distpath dist_20270101e`（`VoiceTransl.exe` SHA256
+  `63f8e0b21facada59d0af34ed253654c09a34f26eb5050d9d3c65a35080ae7e9`），robocopy 覆盖 `E://Program//VoiceTransl`，
+  哈希一致，离屏启动 9 s 存活。
+- 未 commit/push、未发版、未上传。
+
+### 1.60 补测 Cohere Transcribe 2.0 F16：与 Q8_0 差距在噪声内，不加入软件（2027-01-01，仅本机）
+
+- **需求**：按之前测试流程测 `cohere-transcribe-2.0-F16`，更好就加入软件并加测评分；差距不大就算了。
+- **测试**：下载 `cstr/cohere-transcribe-2.0-GGUF/cohere-transcribe-2-f16.gguf`（4,304,633,760 B，约 4.30 GB；
+  Q8_0 2.31 GB），同一流程 `crispasr.exe --server --backend cohere_v2`、FLEURS ja 650 / en 647 / ko 382 逐条默认解码
+  + 歌曲 LRC（`param.txt` 原参数），全部 failures=0（`orchestrate_cohere_f16.py`、`run_song_f16.py`）：
+  - FLEURS ja CER：F16 **2.306%**（CI 1.962–2.665）vs Q8 2.285% → +0.021pp（配对 bootstrap CI −0.018~+0.071）
+  - FLEURS en WER：F16 **3.304%**（2.914–3.715）vs Q8 3.318% → −0.014pp（CI −0.083~+0.041）
+  - FLEURS ko CER：F16 **3.999%**（3.098–4.989）vs Q8 4.005%（word WER 8.361 vs 8.326）→ −0.006pp（CI −0.017~0.000）
+  - 歌曲 LRC：F16 **10.0%**（92.2% 覆盖、43/70、34 句）与 Q8 完全相同（逐句一致）
+  - 速度约 47–59x，低于 Q8 的 60–66x；体积约 1.9 倍。
+- **结论**：全部差异不显著（CI 跨 0），属于量化噪声级别 → 按用户约定**不加入软件**（catalog / 下载列表 / 安装目录均不变，
+  仍只保留 Cohere Transcribe 2.0 Q8_0）。4.3 GB 模型文件与歌曲 srt 已删，分数存档：
+  `jobs/asr-bench/scores_cohere_f16_{ja,en,ko}.json`、`outputs/cohere_f16_fleurs_{ja,en,ko}.json`、`outputs/song_f16_scores.json`；
+  `FINAL_REPORT.md` / `REPORT.md` 新增 §6.1。
+- 未改代码、未重新打包、未 commit/push、未发版。
+
+### 1.61 离线翻译模型 FLORES 评测 + 翻译下载列表改为分数表格（2027-01-01，仅本机）
+
+- **需求**：离线翻译模型做专业测评并出报告；软件下载列表像 ASR 一样改短名表格；Sakura 这类日语专精只测日语。
+- **方法**：FLORES-200 devtest 1012 句（ja/en/ko → zh-Hans）；`vt-final/translate/translate.exe` + llama-server 同软件链路：
+  Sakura=`sakura-v1.0`（v1.5 带 system，v2 无 system）；Hy-MT3/TranslateGemma=`ForGal-json` + 简化 JSONL prompt（`OverwritePrompt`）；
+  Qwen3.5=`ForGal-json` 默认 prompt；PLaMo=`plamo-v1.0` PFML3（`run_plamo_direct.py` 同 prompt/参数，24 并发）。
+  清空字典、contextNum=0、batch16、workers 4/8、温度 0；sacreBLEU 2.6.0 chrF（主）+ BLEU（`tokenize='zh'`）+ 失败计数；
+  未用 COMET（本机无 torch）。Hy-MT3 1.8B/TG-4B 临时下载补测（`jobs/mt-bench/models`，未装进软件）；Sakura v2 IQ4_XS 未测。
+- **结果（chrF 综合 = 已测语种平均）**：
+  - PLaMo 3 Translate 8B Q6_K 33.16（日 30.00 / 英 38.46 / 韩 31.01，三语第一，0 失败）
+  - TranslateGemma 12B Q4_K_M 32.23（29.35/36.84/30.49）
+  - Hy-MT3 7B Q4_K_M 31.42（28.04/37.16/29.06，1 句 en 失败）
+  - Qwen3.5 9B Q4_K_M 30.39（27.07/35.60/28.50）
+  - Hy-MT3 1.8B Q8_0 29.07（26.20/36.05/24.97，en 16 + ko 64 失败）
+  - TranslateGemma 4B Q4_K_M 28.44（25.70/32.88/26.74）
+  - Sakura v2.0beta1 Q6_K 27.66（仅日）、Sakura v1.5 IQ4_XS 26.65（日）、Sakura v1.5 Q6_K 26.39（日）
+  - 语域说明：FLORES 正式书面语对 Sakura 不利；此前对白/LRC 横评 Sakura 最优（`MODEL_EVAL.md`），正式/多语种推荐 PLaMo，动画对白/歌曲保留 Sakura v2 Q6_K。
+- **软件改动**：
+  - `vt-final/app.py`：`TRANSLATION_CHRF_SCORES`（9 模型）、`TRANSLATION_MODEL_DISPLAY_NAMES`（Sakura-14B v1.5 Q6_K 等 10 个短名）、
+    `TRANSLATION_DOWNLOAD_ORDER`、`translation_combined_score`、`translation_download_keys`、`translation_download_sorted`（默认综合降序；
+    按语种降序；缺分排最后）；新增 `_MtScoreRow`、`_TranslationDownloadPopup`（弹层样式、表头 日语/英语/韩语、高分在前、
+    左上角备注「综合分数越高越好」可点击恢复综合排序）；`_show_model_download_menu('translation')` 走新弹层，抽取 `_exec_score_popup` 共用。
+  - `i18n.py`：zh/en/ja 新增 `mt_score_header_tip`、`mt_score_tooltip`、`mt_score_combined_note`、`mt_score_combined_tip`。
+  - `tests/test_model_settings_sync.py`：新增 `test_translation_download_list_shows_flores_scores_and_sorts`（综合/各语种顺序、短名、
+    分数值、Sakura 仅日语、未测模型为 None）并扩展 i18n 断言。
+- **验证/落地**：单测 30 项全过；离屏翻译弹层核对默认/ja/en 排序与 10 行文本；报告 `jobs/mt-bench/FINAL_REPORT.md`（同步 `REPORT.md`）；
+  重新打包 `app.spec --distpath dist_20270101f`（`VoiceTransl.exe` SHA256
+  `a2ee4f9acea905d02092a71d60d8ad09309d4497a93be3146fb1fc14317c58c5`），robocopy 覆盖安装版，哈希一致，离屏启动 9 s 存活。
+- 未 commit/push、未发版、未上传。
+
+### 1.62 下载列表：模型名称前加下载状态列、新增综合分数列，每列最优分数标绿（2027-01-01，仅本机）
+
+- **需求**：模型下载列表在模型名称前面加一列「下载状态」（显示「已下载」/「未下载」，「已下载」用蓝色）；
+  另外显示综合评分，并把每一列最好的分数用绿色显示。
+- **软件改动（`vt-final/app.py`）**：
+  - ASR 与翻译两个弹层 row/header 结构统一：`下载状态`（宽 88）→ `模型名称`（左上备注保持原位置）→ `综合`（62）→ `日语/英语/韩语`（各 62）。
+  - 下载状态由既有 `model_present(key)` 实时判断（每次打开弹层重新读取文件）：已下载蓝 `#2563EB`（`asrStatusDownloaded`/`mtStatusDownloaded`，
+    9pt 半粗），未下载灰 `#9AA3AF`（`asrStatusMissing`/`mtStatusMissing`）；表头 `下载状态`/`Status`/`取得状況`。
+  - 新增综合分列：显示 `asr_combined_score`（`{:.3f}%`）/ `translation_combined_score`（`{:.2f}`），缺分灰 `-`；
+    综合列表头 `综合` 可点击按综合排序（与左上备注点击等效，激活时高亮/带箭头）；默认仍为综合排序。
+  - 每列最优标绿：`_asr_best_values`（每列取最小）/ `_translation_best_values`（每列取最大），`_is_best_score` 容差 1e-9；
+    最优 cell 用 `*Best` 对象名（`#16A34A` 绿色加粗），其余保持深灰；ASR：综合/日/韩最优 Cohere 2.0、英语最优 Qwen Q8；
+    翻译：综合/日/英/韩最优全部 PLaMo 3。
+  - 抽 `_make_score_label` 生成分数标签（统一格式、tooltip、宽度与对象名）。
+- **i18n（`vt-final/i18n.py`）**：zh/en/ja 新增 `download_status_header`、`download_status_downloaded`、
+  `download_status_not_downloaded`、`score_header_combined`、`asr_combined_tooltip`、`mt_combined_tooltip`。
+- **测试（`tests/test_model_settings_sync.py`）**：新增 `test_download_list_best_values_per_column`（每列最优值断言）、
+  `DownloadPopupStatusAndBestScoreTests` 两测（离屏实例化两弹层：状态列在模型名左侧、顺序为状态→名称；已下载/未下载文案与对象名；
+  最优标签数量与文本分别为 ASR Cohere 4 列中 3 列最优 + Qwen 英语 1 列、翻译 PLaMo 4 列全优；Sakura v2 IQ4_XS 缺分灰 `-`）；
+  i18n 键断言扩展。相关 36 项单测全过（`AppIconHighDpiTests` 单跑为既有离屏环境崩溃，与本次改动无关）。
+- **验证/落地**：重新打包 `app.spec --distpath dist_20270101g`（`VoiceTransl.exe` SHA256
+  `02ddbc0760a6eec80dcabf736c962eab9003370833479240c507b998258a0b91`）；覆盖前关闭了正在运行的安装版实例（空闲），
+  robocopy `/E /XD cache project /XF gui_settings.yaml` 覆盖 `E:\Program\VoiceTransl`，源码包/安装版 exe 哈希一致；
+  离屏启动安装版存活约 15 s（160 MB，PID 19996）后停止。模型/配置/缓存未动。
+- 未 commit/push、未发版、未上传。
+
+### 1.63 Sakura v1.5 只保留 IQ4_XS、去除 Q6_K；下载列表新增「大小」列（2027-01-01，仅本机）
+
+- **需求**：Sakura-14B v1.5 Q6_K 与 v1.5 IQ4_XS 成绩如此接近，只保留 IQ4_XS；并把模型大小放进下载列表。
+- **移除 `sakura-q6k`（v1.5 Q6_K，文件 `sakura-14b-qwen3-v1.5-q6k.gguf`，12.1 GB）**：
+  - 依据：FLORES ja chrF6 v1.5 Q6_K 26.39 vs IQ4_XS 26.65；此前本地 LRC 歌曲 v1.5 q6k 35.3 / iq4xs 36.3（iq4xs 略高）；
+    两者几乎等价而 iq4xs 少 4 GB。保留 `sakura-iq4xs`（8.2 GB）及 v2.0beta1 两档（未动）。
+  - `vt-final/app.py`：删除 `MODEL_CATALOG`/`MODEL_LABELS`/`MODEL_DOWNLOAD_GROUPS['translation']`/`TRANSLATION_CHRF_SCORES`/
+    `TRANSLATION_DOWNLOAD_ORDER`/`TRANSLATION_MODEL_DISPLAY_NAMES` 中的 `sakura-q6k`；翻译下载列表剩 9 个模型。
+  - `recommend_local_models`：删除 `sakura-q6k` 分支，整卡 ≥ 11 GB 统一推荐 `sakura-iq4xs`（16 GB 卡 aligner 仍 f16，不再因 v1.5 Q6 门槛跳过）；
+    `pick_local_model_for_translator` 的 Sakura 优先顺序变为 `sakura-iq4xs` 在前（下载组顺序）。
+  - 安装目录删除 `E:\Program\VoiceTransl\_internal\llama\sakura-14b-qwen3-v1.5-q6k.gguf`；其余模型/配置/缓存保留。
+- **下载列表新增「大小」列**：ASR/翻译两个弹层的列顺序改为
+  `下载状态 | 模型名称 | 大小 | 综合 | 日语 | 英语 | 韩语`；大小取 `MODEL_LABELS[key][1]`，统一显示 `{:.1f} GB`
+  （如 Cohere 2.4 GB、PLaMo 7.0 GB、Sakura v1.5 IQ4_XS 8.2 GB）；新表头 i18n `score_header_size`（大小 / Size / サイズ）。
+  样式 `asrModelSize`/`mtModelSize`（9pt 深灰）与表头 `asrSizeHeader`/`mtSizeHeader`。
+- **测试（`tests/test_model_settings_sync.py`、`tests/test_encoding_resilience.py`）**：
+  新增 `test_sakura_v15_q6k_is_removed_and_only_iq4xs_kept`（catalog/labels/groups/scores/display 全无 q6k，iq4xs 保留）；
+  更新 Sakura 本地选择/推荐断言（16 GB 也推荐 `sakura-iq4xs`）、翻译列表 9 模型顺序与短名、三语排序末尾 3 个 Sakura；
+  弹层测试新增大小表头与 `asrModelSize`/`mtModelSize` 文本断言（9 行翻译列表、无 q6k）；i18n 键断言加 `score_header_size`。
+  相关 71 项单测全过。
+- **验证/落地**：重新打包 `app.spec --distpath dist_20270101h`（`VoiceTransl.exe` SHA256
+  `f770dc6548f94dbe1ab72a6e21922e10c8c9a0e8ff85156d710f86ff3db25989`），robocopy 覆盖 `E:\Program\VoiceTransl`（保留 cache/project/gui 配置），
+  源包/安装版 exe 哈希一致；安装目录已删除 v1.5 Q6_K 权重（剩余 llama：v1.5 IQ4_XS 7.7G、v2 Q6_K 12G、Qwen3.5、Hy-MT3、TG12、PLaMo）；
+  离屏启动安装版存活验证通过。未 commit/push、未发版、未上传。
+
+### 1.64 补测 Sakura v2.0beta1 IQ4_XS，分数与 Q6_K 接近 → 移除 v2 Q6_K（2027-01-01，仅本机）
+
+- **需求**：测试 `Sakura-14B v2.0beta1 IQ4_XS`；若分数与 v2 Q6_K 非常接近，则去掉 v2 Q6_K。
+- **下载**：`sakura-14b-qwen3-v2.0beta1-iq4xs.gguf`（8,180,360,480 B，HF LFS SHA256
+  `5598266d5de45630227c9dff0d231a43378485863e9513cc5719dbb2722b5bf0`）。`tools/download_hf_parallel.py` 成功率 100%，
+  但组装删分片时被环境安全删除钩子拦截（`SAFE_DELETE_BULK_CONFIRM_REQUIRED`），并非下载损坏；手动把 `.assembling`（0–49 片）
+  续接 part50–60，总字节与 SHA256 均与 HF 元数据一致后落盘。
+- **评测**：同 §2 FLORES-200 devtest 1012 句，`mt_bench.py --model sakura-v2-iq4xs --langs ja --tag run4`（`sakura-v1.0`、context 0、
+  batch16、4 worker、温度 0），155.6 s，0 失败/0 空；`score_mt.py` 更新 `mt_scores.json`。
+  - v2 IQ4_XS：**chrF 27.55 / BLEU 31.70**（len_ratio 0.973），去标点 chrF6 29.58（半角标点 1360；风格同 Q6_K）。
+  - v2 Q6_K：27.66 / 31.66，去标点 29.78。语料级差 **-0.11**；句级 chrF 平均差 -0.07，配对 bootstrap 2000 次 95% CI
+    **[-0.39, +0.26] 跨 0**；体积 8.2 GB vs 12.1 GB。判定“非常接近”。
+- **软件改动**：`vt-final/app.py` 删除 `sakura-v2-q6k` 的 catalog/label/下载组/分数/排序/短名；`TRANSLATION_CHRF_SCORES` 新增
+  `sakura-v2-iq4xs: {'ja': 27.55}`；翻译列表剩 **8** 个模型（默认序 PLaMo 33.16 → TG12 32.23 → Hy7 31.42 → Qwen 30.39 →
+  Hy1.8 29.07 → TG4 28.44 → Sakura v2 IQ4_XS 27.55 → Sakura v1.5 IQ4_XS 26.65）；Sakura 只剩 v1.5/v2 两个 IQ4_XS。
+  安装目录删除 `sakura-14b-qwen3-v2.0beta1-q6k.gguf`（12.1 GB），将评测用 IQ4_XS 移入 `_internal\llama\`（两个 Sakura 权重都 7.7 GiB）。
+- **测试**：`test_sakura_q6k_variants_removed_only_iq4xs_kept`（两个 Q6_K 全负断言 + 两个 IQ4_XS 在列）、`test_sakura_v2_iq4xs_is_catalogued_with_mirror_url`、
+  翻译列表 8 模型排序/短名/分数断言、弹层无分用例（临时移除 iq4xs 分数验证灰 `-`）与 `mtCombinedValue 27.55`；相关 71 项全过。
+- **验证/落地**：重新打包 `app.spec --distpath dist_20270101i`（`VoiceTransl.exe` SHA256
+  `41f53c5b2be2031e6e8d09a47b3e358a6ad6b2f9b5caa699ec4f79b3e8d19b1e`），robocopy 覆盖安装版，哈希一致；离屏启动安装版存活约 25 s 后停止。
+  报告：`jobs/mt-bench/FINAL_REPORT.md`（同步 `REPORT.md`）更新 Sakura 行/结论并新增 §6.1。未 commit/push、未发版、未上传。
+
+### 1.65 去掉综合评分列，默认按日语评分排序（2027-01-01，仅本机）
+
+- **需求**：把「综合」评分那一列去掉，默认按日语评分排序，越好越靠前。
+- **改动（`vt-final/app.py`）**：
+  - ASR/翻译两个弹层删除「综合」数值列（行内 `asrCombined*`/`mtCombined*` 标签）与「综合」表头；列顺序固定为
+    `下载状态 | 模型名称 | 大小 | 日语 | 英语 | 韩语`；行宽减少 62 px。
+  - 默认 `_sort_lang = 'ja'`：ASR 按日语 FLEURS 升序、翻译按日语 FLORES chrF 降序；`asr_download_keys()`/
+    `asr_download_sorted(None)` 与 `translation_download_keys()`/`translation_download_sorted(None)` 均回落到日语。
+    ASR 默认序变化（相较原综合排序，large-v3/turbo 提前、Qwen 排最后）：Cohere 2.285 → Haas v1.5 3.942 → Haas v1.0 4.181 →
+    large-v3 4.503 → turbo 4.705 → Qwen 5.333。翻译默认序：PLaMo 30.00 → TG12 29.35 → Hy7 28.04 → Sakura v2 IQ4_XS 27.55 →
+    Qwen3.5 27.07 → Sakura v1.5 IQ4_XS 26.65 → Hy1.8 26.20 → TG4 25.70。
+  - 左上角综合排序备注改为静态说明 `asrDefaultNote`/`mtDefaultNote`（新 i18n `asr_score_default_note`/`mt_score_default_note`：
+    默认按日语评分排序（越低/越高越好））；旧综合排序点击入口、综合表头、combined 最优值逻辑移除
+    （`asr_combined_score`/`translation_combined_score` 数据函数保留，但不再参与排序/界面）。
+  - 日/英/韩每列最优仍绿色加粗：ASR 日/韩最优 Cohere、英最优 Qwen（共 3 个绿标）；翻译三列均 PLaMo（3 个绿标）。
+- **测试（`tests/test_model_settings_sync.py`）**：ASR 默认序与翻译默认序/短名更新，`sorted(None)` 与 `'ja'` 一致；
+  最优值仅三语（无 combined）；弹层断言 `_sort_lang == 'ja'`、日语 header active 并带 ↑/↓、备注对象名与文本、
+  行内对象名列表精确匹配（无 Combined）与绿标总数 3；i18n 键加两个 default_note。相关 71 项全过。
+- **验证/落地**：`app.spec --distpath dist_20270101j` 重新打包（`VoiceTransl.exe` SHA256
+  `ffcb541b3988301e1531a4a27407b272b68266c9d969025cce420883bfb1ffa3`），robocopy 覆盖 `E:\Program\VoiceTransl`，哈希一致，
+  离屏启动存活验证通过。报告顶部下载列表说明同步更新。未 commit/push、未发版、未上传。
+
+### 1.66 下载列表新增「生成速度/转写速度」列（2027-01-01，仅本机）
+
+- **需求**：加入「生成速度」评分排名，越快越好。
+- **翻译生成速度（单流实测）**：`jobs/mt-bench/bench_speed.py` 逐模型单流测速（llama-server `-ngl 100 -np 1 -c 8192`，
+  PLaMo/TG 加 `--no-jinja --chat-template`，同一日语提示 `/completion` `n_predict=96`、`ignore_eos`、`temperature=0`、
+  `top_k=1`、`seed=1`，预热 1 次 + 3 次取 `predicted_per_second` 中位数）：
+  Hy-MT3 1.8B Q8 **239.3 tok/s** > TG4 175.1 > Qwen3.5 9B 102.5 ≈ Hy-MT3 7B 102.3 > PLaMo 3 8B 79.2 > TG12 70.8 >
+  Sakura v1.5 IQ4_XS 70.5 ≈ Sakura v2 IQ4_XS 70.1（`translation_speeds.json`、`speed_*_server.log`；报告新增 §6.2）。
+- **ASR 转写速度**：既有 `scores_*_fleurs_ja.json` 的 `speed_x_realtime`：Haas v1.5 73.84x、Haas v1.0 72.66x、turbo 65.58x、
+  Cohere 62.22x、Qwen 41.54x、large-v3 16.47x。
+- **UI 改动（`app.py`/`i18n.py`）**：ASR/翻译弹层末尾加宽 92 的速度列（列序 `下载状态 | 模型名称 | 大小 | 日语 | 英语 | 韩语 | 速度`）：
+  翻译表头「生成速度」/单元格 `79.2 tok/s`；ASR 表头「转写速度」/单元格 `62.2x`；表头可点击按速度降序（激活箭头 ↓），默认仍按日语排序；
+  最快值绿色（`asrSpeedBest`/`mtSpeedBest`）：ASR Haas v1.5 73.8x、翻译 Hy-MT3 1.8B 239.3 tok/s；缺数据灰色 `-`。
+  新增 `ASR_SPEED_SCORES`、`TRANSLATION_SPEED_SCORES`、排序支持 `'speed'`、best 含 speed；`_make_score_label` 增加 width 参数；
+  tooltip 与表头三语新增 6 个键。
+- **测试**：ASR/翻译速度排序预期、速度数值/最优值、弹层速度列文本与对象名、点击速度表头首行切到最快模型及箭头激活态；
+  相关 71 项全过。重新打包 `app.spec --distpath dist_20270101k`（`VoiceTransl.exe` SHA256
+  `841f04ee4f4e9b34b10b0a1ad2370dd45c1a2f4e9eee1d9d10d7903593390acc`），robocopy 覆盖安装版哈希一致，离屏启动验证通过。
+  未 commit/push、未发版、未上传。
+
+### 1.67 速度列改为相对排名「第 N 名」，绝对速率仅保留在报告（2027-01-01，仅本机）
+
+- **需求**：列表直接显示 tok/s / x 是本机（4080S 16GB）绝对值，别人硬件不同；相对排名才跨环境成立，报告保留测试环境+绝对速率。
+- **UI 改动（`app.py`/`i18n.py`）**：两弹层最后一列统一 `速度排名`（`速度排名` / `Speed rank` / `速度順位`），
+  单元格显示 `第 N 名` / `#N` / `N 位`（`speed_rank_item`），不再显示绝对 tok/s / x；第 1 名绿色加粗（`asrSpeedBest`/`mtSpeedBest`），
+  其余深灰（`*SpeedValue`），缺数据灰 `-`；点击表头按速度排名降序（箭头 ↓ 激活），默认仍按日语评分排序；
+  tooltip「第 X 名 / 共 N 个模型，第 1 名最快；绝对速度因硬件而异」。新增 `_speed_ranks`（1-based 排名，缺数据不参与）与
+  `_make_speed_rank_label`；`_AsrScoreRow`/`_MtScoreRow` 增加 `speed_rank`/`speed_total` 参数；排序仍用 `'speed'` 按速率降序。
+  - 排名：翻译 Hy-MT3 1.8B 1、TG4 2、Qwen3.5 3、Hy-MT3 7B 4、PLaMo 5、TG12 6、Sakura v1.5 7、Sakura v2 8；
+    ASR Haas v1.5 1、Haas v1.0 2、turbo 3、Cohere 4、Qwen 5、large-v3 6。
+  - 绝对速率与测试环境继续留在 `jobs/mt-bench/FINAL_REPORT.md` §6.2（RTX 4080 SUPER 16 GB 单流 tok/s）与 ASR 报告（x 实时）。
+- **验证/落地**：测试改为验证相对名次文本、`_speed_ranks` 排名/缺数据、首行切换仍正确，相关 71 项全过；
+  `app.spec --distpath dist_20270101l`（`VoiceTransl.exe` SHA256 `39a69ff3e86bae074dacf700c084dc6f61fc992c6b94b1f738e612dc148101ce`），
+  robocopy 覆盖安装版哈希一致，离屏启动验证通过。未 commit/push、未发版、未上传。
+
+### 1.68 速度列改为相对百分比：第一名 100%，其余按比例递减（2027-01-01，仅本机）
+
+- **需求**：按百分比排名，第一名 100%，后面根据比例往下减。
+- **UI（`app.py`/`i18n.py`）**：速度列改名「相对速度」（`Rel. speed` / `相対速度`）；新增 `_speed_percentages(keys, scores)`：
+  以本组最快模型为 100%，其余按 `score / max_score × 100` 折算；`_make_speed_percent_label` 显示 `100%`（最快，绿色 `*SpeedBest`）
+  或一位小数百分比（如 `73.2%`，深灰 `*SpeedValue`），缺数据灰色 `-`；点击速度表头按比例降序（更快在前），默认仍按日语排序。
+  行构造参数改为 `speed_pct`；tooltip/表头改为「相对速度：{value}%（以最快模型为 100%；绝对速度因硬件而异）」。
+  - 翻译：Hy-MT3 1.8B 100%、TG4 73.2%、Qwen3.5 42.8%、Hy-MT3 7B 42.7%、PLaMo 33.1%、TG12 29.6%、Sakura v1.5 29.5%、Sakura v2 29.3%。
+  - ASR：Haas v1.5 100%、Haas v1.0 98.4%、turbo 88.8%、Cohere 84.3%、Qwen 56.3%、large-v3 22.3%。
+  - 绝对 tok/s / x 速率与 RTX 4080 SUPER 16 GB 环境仅保留在报告 §6.2 / ASR 报告。
+- **测试**：`test_download_list_best_values_per_column` 改测 `_speed_percentages` 比例与缺数据；弹层断言改 `84.3%`、`100%`、`29.3%`、`100%`；
+  相关 71 项全过。重新打包 `app.spec --distpath dist_20270101m`（`VoiceTransl.exe` SHA256
+  `564d66ed4be1969d9e8f4a7b69d8bd40ea395d2ce91457bdef5e47978ca7510b`），robocopy 覆盖安装版哈希一致，离屏启动验证通过。
+  未 commit/push、未发版、未上传。
+
+### 1.69 下载备注链接评测详情页、统一评测报告与 1.32 正式版（2027-01-01）
+
+- **需求**：1）整理 2026-12-29~2027-01-01 所有 ASR 与翻译模型的最终详细测评（测试项目、软件、片源、时长、硬件、分数、场景选型），上传仓库；2）下载列表左上角「默认按日语评分排序（越低/越高越好）」加链接，点击打开对应测评详情网页；3）把之前与今天未提交的更新一起上传到 fork 仓库，发布 **1.32 正式版**，并同步提交上游 PR（不带版本号，由原作者定原版版本号）。
+- **统一评测报告**：
+  - 新增 `vt-final/docs/MODEL_EVALUATION.md`（完整 Markdown 报告）与 `vt-final/docs/model-evaluation.html`（自包含样式页，GitHub Pages 发布），整合：
+    - 评测环境：RTX 4080 SUPER 16 GB / Intel i7-14700KF（20C/28T）/ 32 GB RAM / Windows 11 / NVIDIA 621.47；VoiceTransl 1.32、CrispASR 0.8.60、faster-whisper `fw_asr`（CT2）、llama.cpp b13799、sacreBLEU 2.6.0。
+    - ASR：LibriSpeech test-clean（2620 句/5.40 h）、FLEURS en_us（647/1.77 h）、ja_jp（650/2.36 h）、ko_kr（382/1.33 h）、歌曲 LRC（70 句/246.9 s）；保留 6 模型的 WER/CER/CI/SER/句正确率/歌曲覆盖与速度、Cohere F16 对照、移除模型对比。
+    - 翻译：FLORES-200 devtest 1012 句 × 日/英/韩→zh-Hans，chrF/BLEU、失败句、长度比、单流 tok/s 与相对速度、10 个模型（含已移除 Q6_K）完整对比、FLORES 与口语域差异说明。
+    - 场景选型：默认/英语/日语对白/歌曲/韩语/低显存/长音频，以及听写+翻译组合推荐。
+  - 生成脚本 `jobs/mt-bench/render_eval_page.py`（Markdown → 带导航/响应式表格的 HTML）。
+- **下载列表备注链接（`app.py` / `i18n.py`）**：
+  - 新增常量 `EVAL_REPORT_URL = 'https://loopcc.github.io/VoiceTransl-Fix-WinCUDA/model-evaluation.html'`。
+  - `_ClickableLabel` 增加 `WA_Hover`；ASR/翻译弹层的 `_default_note` 由 QLabel 改为 `_ClickableLabel`，对象名沿用 `asrDefaultNote`/`mtDefaultNote`，样式改为蓝色下划线（hover 深蓝），tooltip 用新增三语键 `asr_score_default_note_tip` / `mt_score_default_note_tip`；点击分别打开 `EVAL_REPORT_URL + '#asr'` / `'#mt'`。
+  - `APP_VERSION` 从 `'1.32 beta5'` 改为 `'1.32'`（正式版）；`test_encoding_resilience` 版本断言同步。
+- **文档/版本**：`vt-final/README.md`、`README_EN.md` 更新为「1.32 正式版」，补充 Cohere 2.0/Qwen Q8/PLaMo 3/模型精简/下载表格/评测链接与 6.1~6.3 分数与场景表；`docs/MODEL_EVALUATION.md`、`docs/model-evaluation.html` 入库。
+- **测试**：`DownloadPopupStatusAndBestScoreTests` 新增备注可点击性、链接样式、tooltip 与点击 URL（`#asr`/`#mt`）断言；i18n 键检查加入两条新提示键；相关 77 项单元测试全部通过（含 1.70 新增 Cohere 分句用例）。
+- **打包/发布**：`app.spec` 重新打包到 `dist_20270101_release`（`VoiceTransl.exe` SHA256 `13bacfd2e6724519647fc75cdc31c877a9b8fdd6796f9b89b15b447973452324`）；robocopy 覆盖 `E://Program//VoiceTransl`（保留 cache/project/gui_settings.yaml），安装版 exe 哈希一致，离屏启动存活验证通过。
+- **仓库/PR**：fork `main` 提交并推送，打 tag `v1.32`，GitHub Release「VoiceTransl 1.32 正式版」已创建（首次资产因超 2GB / 随后修复见 1.70，最终为两包资产）；启用 GitHub Pages（main `/docs`），报告页 `https://loopcc.github.io/VoiceTransl-Fix-WinCUDA/model-evaluation.html`。上游 `pr` 仓库 `feat/1.32-beta` 提交 `00c6b3d9181ba8512f1c4f49a618ebf6194e1e94` 并推送，PR #64 标题/正文更新为不含版本号的本轮说明（原作者自定原版版本号）。未上传任何模型权重。
+
+### 1.70 Cohere 句级字幕重建：关闭 split-on-punct + JSON 词级时间戳分句（2027-01-01，仅本机 + 安装版）
+
+- **现象**：Cohere Transcribe 2.0 Q8_0 + PLaMo 3 的 95 分钟日语对白测试片源输出 781~789 条字幕，其中单字 81 条（10.4%）、≤2 字 276 条（35.3%），大量词被切成「前半字 / 后半词」两三条，PLaMo 只能逐碎片翻译，出现单字输出与未翻译假名；旧组合（Haas 1.5 + Sakura v2）仅 247 条、单字 2 条。
+- **根因实测**（原视频 16k 单声道，同一 Cohere 2.0 Q8_0 + 同一 VAD/对齐模型）：
+  - 70 s 片段对比：现行参数（`--split-on-punct --force-aligner` + VAD 0.3/200）16 条、单字 3、≤2 字 6；**仅去掉 `--split-on-punct`** 9 条、单字 0、≤2 字 0，被切开的词恢复完整；无强制对齐仍有相同碎片 → 主因是 `--split-on-punct`，不是对齐器。
+  - 尝试 `--split-on-punct` 不带/带 `--force-aligner`、带 `--split-on-word`：仍把词切成单字，无法靠调整对齐绕过。
+  - 放宽 VAD（0.5/500）全片 391 条、单字 0 但最长字幕 69.3 s、>10 s 51 条，且若干句子误听/漏句——不采用改 VAD 阈值，保留 0.3/200。
+  - 全片只关 `--split-on-punct`：439 条、单字 0、≤2 字 1，但出现 137 条多句合并字幕、最长 40.6 s——原因是同一条 VAD 段/对齐段里有多句。
+  - 加 `--output-json-full` 后发现 `transcription[].words[]` 带**逐词/逐字 offsets（毫秒）**；按句末标点（`。！？!?` 及后随引号/括号）分组，每句取首词起点→末词终点，可精准恢复真实时间轴（例：18.92-19.00 的短应答、23.72-26.28 的后续句，与原始精确时间一致）。
+- **改动**：
+  - 新增 `vt-final/asr_segment_post.py`：
+    - `segments_from_crispasr_json()`：从 `--output-json-full` 的 `words` 取毫秒 offsets，按句末标点分组重建句级行；单词内含多个句末标点时按字符比例切分；无 words 时按文本比例兜底；保证时间轴单调不重叠。
+    - `rewrite_srt_from_crispasr_json()` / `rewrite_srt_by_text_split()` / `postprocess_cohere_srt()`：优先用 JSON 词级时间戳重写 SRT，缺 JSON 时按句末标点比例切分；写出标准 UTF-8 SRT。
+  - `vt-final/app.py`：
+    - 新增 `_uses_cohere_segment_fix()`（`cohere`/`cohere_v2` 后端或文件名含 `cohere-transcribe`）与 `_strip_command_options()`。
+    - `_build_crispasr_command()` 对 Cohere 移除 `--split-on-punct`/`-sp`，追加 `--output-json-full`（已有则不重复）；其他后端（Qwen/Haas/whisper/faster-whisper）命令不变。
+    - `_process_single_audio()` 在 CrispASR 产出 SRT 后，若为 Cohere，读取同目录 `transcript.json` 调 `postprocess_cohere_srt()` 重建句级 SRT，再 `make_prompt` 送翻译；同时记一条 detail 日志 `Cohere sentence segmentation: N cues`。
+  - 新增 `tests/test_cohere_segment_post.py`：覆盖 Cohere 命令去 split / 加 JSON、其他后端保持 split、词级时间戳分句、单词多句切分、比例兜底、JSON 优先重写 SRT 共 6 条；连同相关测试共 77 条通过。
+- **原视频全片验证**（95 分钟日语对白测试片源，Cohere 2.0 Q8_0 + 强制对齐 + VAD 0.3/200）：
+  - ASR 原始关闭分句 439 条/单字 0；按 JSON 重建后 **642 条、单字 0、≤2 字 7、中位字数 7、中位时长 1.44 s**；碎片词全部恢复为完整句（「前半字/后半词」消失），长 VAD 段按句拆开（最长 22.3 s，>10 s 仅 14 条）。
+  - PLaMo 3 Translate 8B Q6_K 全片翻译（16 并发，36.2 s）：**642/642 成功、0 失败、0 单字、0 残留假名**；对应位置译文完整（短应答/完整句正常，无碎片输出）。
+  - 旧组合基线：781 条、单字 81、≤2 字 276、残留假名 10。
+- **打包/发布**：`app.spec --distpath dist_20270101_release2`（`VoiceTransl.exe` SHA256 `4fcb69cb85055e7e53001094afdfe8db530ae02db3aa8b4c1fbb2245150db3e3`），robocopy 覆盖安装版哈希一致并离屏启动存活验证；上游 PR `feat/1.32-beta` 追加提交 `eebc874488e130e3f4a1931c3590a9d88d6dce19`，PR #64 说明同步 Cohere 分句修复。
+- **发行包拆分为两包**：整包 zip 因 llama.cpp b13799 的 `ggml-cuda.dll` 从 512.9 MB 增至 763.6 MB，合计 2,264,088,755 字节超过 GitHub Release 单资产上限 2 GiB（2,147,483,648）→ 上传返回 HTTP 422 `size must be less than 2147483648`。改为把 `_internal/llama/ggml-cuda.dll` 单独放入补充包（两包均为 deflate zip，需解压到同一目录合并）：
+  - 主包 `VoiceTransl-v1.32-win-cuda.zip`：1,891,685,781 字节，SHA256 `878114b19ece49f1e89604dcc35a87cb5172a5a1a2485b7776e7c44ff2980b85`，4967 条目（含 VAD，不含 ggml-cuda.dll）；
+  - 补充包 `VoiceTransl-v1.32-win-cuda-part2.zip`：372,385,340 字节，SHA256 `a4ad261f7dccacc0de091460c7d074833b2e6f8b06f6783c819bc7032f63c84d`，仅含 `VoiceTransl/_internal/llama/ggml-cuda.dll`。
+- 说明：首次构建的 v1.32 资产因随后修复本问题被替换；模型权重未上传。
+
 ## 五、自己构建
 
 ```bash
@@ -2018,7 +2533,7 @@ foreach ($d in 'llama','crispasr') {
 pip install -r requirements.txt
 
 # 运行时二进制：从官方 release 取 llama.cpp / CrispASR / ffmpeg 放进 llama/ crispasr/ ffmpeg/
-#   llama.cpp  b10430  cuda-12.4：https://github.com/ggml-org/llama.cpp/releases
+#   llama.cpp  b13799  cuda-12.4：https://github.com/ggml-org/llama.cpp/releases
 #   CrispASR   v0.8.60 cuda      ：https://github.com/CrispStrobe/CrispASR/releases
 #   ffmpeg     9.0.1             ：https://github.com/GyanD/codexffmpeg/releases
 

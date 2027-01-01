@@ -822,6 +822,9 @@ async def init_gptapi(
             if sakuraEndpointQueue is None:
                 raise ValueError(f"Endpoint is required for engine type {eng_type}")
             return CSakuraTranslate(projectConfig, eng_type, sakura_endpoint, proxyPool)
+        case "plamo-v1.0":
+            from GalTransl.Backend.PlamoTranslate import CPlamoTranslate
+            return CPlamoTranslate(projectConfig, eng_type, proxyPool, tokenPool)
         case "rebuildr" | "rebuilda" | "dump-name":
             from GalTransl.Backend.RebuildTranslate import CRebuildTranslate
             return CRebuildTranslate(projectConfig, eng_type)
